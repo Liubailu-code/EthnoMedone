@@ -1,49 +1,35 @@
-"""Rate-limited, resumable public abstract fetcher (PubMed E-utilities).
-
-The output is a local ignored staging file.  It stores metadata/abstracts only
-when the caller explicitly supplies a query and never changes the graph.
-"""
-from __future__ import annotations
-
+"""Collect an explicit PubMed query into ignored local staging."""
 import argparse
 import json
-import time
-import urllib.parse
-import urllib.request
+import os
+import sys
 from pathlib import Path
 
+import httpx
 
-def request_json(url: str, *, timeout: float = 30.0):
-    request = urllib.request.Request(url, headers={"User-Agent": "EthnoMedOne/0.1 research-ingest"})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return json.loads(response.read().decode("utf-8"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app.config import ROOT
+from app.publications import PublicationError, PubMed, collect
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("query")
-    parser.add_argument("--retmax", type=int, default=20)
-    parser.add_argument("--output", type=Path, default=Path("data/ingest-staging/pubmed.jsonl"))
-    parser.add_argument("--min-interval", type=float, default=0.34)
+    parser.add_argument("--retmax", type=int, default=20, help="at most 5,000 matching PMIDs")
+    parser.add_argument("--output", type=Path, default=ROOT / "data/ingest-staging/pubmed.json")
     args = parser.parse_args()
-    retmax = max(1, min(args.retmax, 5000))
-    base = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/"
-    encoded = urllib.parse.urlencode({"db": "pubmed", "term": args.query, "retmode": "json", "retmax": retmax})
-    ids = request_json(base + "esearch.fcgi?" + encoded).get("esearchresult", {}).get("idlist", [])
-    time.sleep(max(0.0, args.min_interval))
-    if not ids:
-        records = []
-    else:
-        fetch = urllib.parse.urlencode({"db": "pubmed", "id": ",".join(ids), "retmode": "json"})
-        payload = request_json(base + "esummary.fcgi?" + fetch)
-        records = [dict(payload.get("result", {}).get(item, {}), pmid=item) for item in ids]
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    with args.output.open("w", encoding="utf-8") as handle:
-        for record in records:
-            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-    print(json.dumps({"query": args.query, "records": len(records), "output": str(args.output)}, ensure_ascii=False))
-    return 0
+    private = (ROOT / "data/ingest-staging").resolve()
+    output = args.output.resolve()
+    if not output.is_relative_to(private) or not private.is_relative_to(ROOT / "data"):
+        parser.error("output must be under data/ingest-staging")
+    if not output.with_suffix(".checkpoint").resolve().is_relative_to(private):
+        parser.error("checkpoint must stay under data/ingest-staging")
+    try:
+        with httpx.Client(timeout=30, follow_redirects=False) as client:
+            print(json.dumps(collect(PubMed(client, os.getenv("NCBI_EMAIL", "")), args.query, args.retmax, output)))
+    except (ValueError, OSError) as exc:
+        parser.exit(1, f"{exc if isinstance(exc, PublicationError) else 'Unable to read or write the PubMed staging files'}\n")
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

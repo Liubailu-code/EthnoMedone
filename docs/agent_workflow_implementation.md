@@ -12,7 +12,7 @@
 - `app/mcp_server.py`：只读 MCP facade；可选安装 FastMCP 后以 `stdio` 暴露同一工具注册表，不接受任意 Cypher/SQL。
 - `compose.dev.yaml`、`scripts/dev_stack.ps1`：PostgreSQL 默认服务，`full` profile 提供固定版本的 Langfuse Web/Worker、ClickHouse、Redis、MinIO 与可选 Neo4j；应用审计库和 Langfuse 使用不同 PostgreSQL 数据库，不挂载研究数据目录。`dev_stack.ps1 -Action Up -Full` 先校验 Compose 插值，再使用 `--wait` 等待健康门禁。
 - `scripts/chunk_corpus.py`：构建、校验仅存于本地的语料暂存包。嵌套 JSON 以明确字段映射提取并保留 JSON Pointer，Markdown 保留标题层级和含末节在内的准确行号。稳定 ID、计数、文件哈希和文档端点可对账；识别出的 `clinical_restricted` 与其余待审片段分文件存储。规则分区不是内容安全认证，所有输出仍为 `extracted_unverified`。HTTP 暂存默认关闭，显式开启后仅接收语料根下的相对路径且不返回原文。
-- `scripts/fetch_publications.py`：现有 PubMed 纳入流程仍只输出元数据；真实摘要采集与合规入库不在本轮验收范围。
+- `scripts/fetch_publications.py`：用 PubMed ESearch 固定匹配总数和 PMID 清单，EFetch 按批取回结构化摘要、DOI、期刊、年份、MeSH 和版权声明；每批对账后保存断点，全部完成后才生成可切片的本地 JSON。无摘要记录单独计数，不生成空文档。按 [NCBI 数据使用要求](https://www.ncbi.nlm.nih.gov/home/about/policies/) 限速；产物保持未审核，授权状态未知，不自动发布或链接实体。本轮使用模拟 E-utilities 响应验证，没有启动真实大批量采集。
 - Phase 1 结构工具：`resolve_entity`、`get_entity_profile`、`compare_many_herbs`、`summarize_herb_targets` 已接入 Neo4j 工具注册表，保持 SQLite 基线及原双药比较契约不变。共同成分要求每味药材分别满足精确来源筛选；靶点和来源统计按图中的成分—靶点关系去重，不计实验次数。数值筛选要求指定活性类型，只接受带 `=` 且有正值 `standard_value_nM` 的记录，不把 `<`、`>` 或缺失值当精确值。两项聚合结果使用可回读的版本化查询凭据，不冒充来源台账记录。
 
 ## 验收边界

@@ -7,6 +7,8 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 VERSION = "local-corpus-v1"
 REVIEW_STATUS = "extracted_unverified"
+PUBMED_FORMAT = "ethnomedone-pubmed-staging-v1"
+PUBMED_ID = re.compile(r"[1-9][0-9]{0,11}\Z")
 SOURCE_SUFFIXES = {".json", ".md", ".markdown", ".txt"}
 
 # The book exports contain nested objects with both research and clinical fields.
@@ -141,6 +143,40 @@ def _json_documents(payload, source, source_hash):
             yield doc, chunks
 
 
+def _pubmed_documents(payload, source, source_hash):
+    records = payload.get("records")
+    ids = payload.get("selected_pmids")
+    if (payload.get("status") != "staging_only" or not isinstance(records, list) or not isinstance(ids, list)
+            or any(not isinstance(pmid, str) or not PUBMED_ID.fullmatch(pmid) for pmid in ids)
+            or len(ids) != len(set(ids)) or any(not isinstance(record, dict) for record in records)
+            or [record.get("pmid") for record in records] != ids):
+        raise ValueError("invalid or incomplete PubMed collection")
+    for index, record in enumerate(records):
+        pmid = record["pmid"]
+        title = record.get("title")
+        sections = record.get("abstract_sections")
+        if not isinstance(title, str) or not isinstance(sections, list):
+            raise ValueError("invalid PubMed article text")
+        if not sections:
+            continue
+        pointer = ("records", index)
+        doc = _document("pubmed_abstract", source, source_hash, _pointer(pointer), title,
+                        external_id=pmid, source_url=f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/",
+                        license="unverified", **{key: record.get(key) for key in
+                        ("doi", "journal", "pub_year", "mesh_terms", "copyright_notice")})
+        chunks = []
+        for section_index, section in enumerate(sections):
+            if (not isinstance(section, dict) or not isinstance(section.get("label"), str)
+                    or not isinstance(section.get("text"), str) or not section["text"].strip()):
+                raise ValueError("invalid PubMed abstract section")
+            label, text = section["label"], section["text"]
+            chunks.append(_chunk(doc, "pubmed_abstract", text,
+                                 _pointer((*pointer, "abstract_sections", section_index, "text")),
+                                 restricted=bool(CLINICAL_TEXT.search("\n".join((title, label, text)))),
+                                 headings=[label] if label else []))
+        yield doc, chunks
+
+
 def _markdown_chunks(text, doc):
     lines = text.splitlines()
     headings, fence, start = [], None, 0
@@ -187,7 +223,11 @@ def extract(raw: bytes, source: str):
         raise ValueError("unsupported corpus source format")
     text = raw.decode("utf-8-sig")
     if suffix == ".json":
-        yield from _json_documents(json.loads(text), source, source_hash)
+        payload = json.loads(text)
+        if isinstance(payload, dict) and payload.get("format") == PUBMED_FORMAT:
+            yield from _pubmed_documents(payload, source, source_hash)
+        else:
+            yield from _json_documents(payload, source, source_hash)
     else:
         doc = _document("book_markdown", source, source_hash, "", "")
         chunks = list(_markdown_chunks(text, doc))

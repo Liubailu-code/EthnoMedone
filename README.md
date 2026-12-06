@@ -201,6 +201,15 @@ python scripts/chunk_corpus.py data/ingest-staging/corpus-v1 --verify
 
 The staging bundle contains source documents, extracted chunks, a separate restricted partition, and a checksummed manifest. None of these files are published or approved for retrieval. The HTTP staging and approval routes are off unless `ETHNOMED_INGEST_ROOT` is configured for a trusted local environment.
 
+To collect PubMed abstracts, set `NCBI_EMAIL` in the shell to your NCBI contact address, then run:
+
+```bash
+python scripts/fetch_publications.py 'ethnobotany[Title] AND hasabstract' --retmax 20 --output data/ingest-staging/pubmed.json
+python scripts/chunk_corpus.py data/ingest-staging/pubmed.json --output data/ingest-staging/pubmed-corpus
+```
+
+Run one collection process per output path. Re-run the same command to resume a saved PMID list; a successful run does not overwrite an existing output. Collection is rate-limited and local-only. Public access does not grant redistribution rights; see the [NCBI data usage and copyright notices](https://www.ncbi.nlm.nih.gov/home/about/policies/).
+
 The optional development stack can be managed on Windows with:
 
 ```powershell

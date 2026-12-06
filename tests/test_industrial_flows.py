@@ -7,7 +7,7 @@ import httpx
 
 from app.audit import AuditStore
 from app.guards import inspect_input, validate_claims
-from app.model_adapter import ModelAdapter, ModelConfig, ModelAdapterError
+from app.model_adapter import BudgetExceeded, CircuitOpen, ModelAdapter, ModelConfig, ModelAdapterError
 from app.workflows import IngestionWorkflow, ResearchReportWorkflow, chunk_markdown
 
 
@@ -53,6 +53,77 @@ def test_model_adapter_retries_and_records_usage():
     adapter = ModelAdapter(ModelConfig(base_url="https://example.test/v1", model="demo", api_key="secret", max_retries=1), client=fake)
     result = adapter.chat([{"role": "user", "content": "x"}])
     assert fake.calls == 2 and result.output_tokens == 6
+
+
+def test_model_adapter_concurrency_wait_has_a_timeout():
+    class NeverCalled:
+        def post(self, *args, **kwargs):
+            raise AssertionError("the request must not start while the semaphore is held")
+
+    adapter = ModelAdapter(ModelConfig(
+        base_url="https://example.test/v1", model="demo", api_key="secret",
+        timeout_seconds=0.01, max_concurrency=1,
+    ), client=NeverCalled())
+    assert adapter._semaphore.acquire()
+    try:
+        try:
+            adapter.chat([{"role": "user", "content": "x"}])
+        except BudgetExceeded as exc:
+            assert "concurrency" in str(exc)
+        else:
+            raise AssertionError("a saturated concurrency budget must time out")
+    finally:
+        adapter._semaphore.release()
+
+
+def test_model_adapter_circuit_opens_after_retryable_failures():
+    class AlwaysUnavailable:
+        def __init__(self):
+            self.calls = 0
+
+        def post(self, url, headers, json):
+            self.calls += 1
+            request = httpx.Request("POST", url)
+            return httpx.Response(503, request=request)
+
+    fake = AlwaysUnavailable()
+    adapter = ModelAdapter(ModelConfig(
+        base_url="https://example.test/v1", model="demo", api_key="secret",
+        max_retries=0, circuit_failures=2, circuit_cooldown_seconds=60,
+    ), client=fake)
+    for _ in range(2):
+        try:
+            adapter.chat([{"role": "user", "content": "x"}])
+        except ModelAdapterError:
+            pass
+    try:
+        adapter.chat([{"role": "user", "content": "x"}])
+    except CircuitOpen:
+        pass
+    else:
+        raise AssertionError("the circuit must reject requests after its failure threshold")
+    assert fake.calls == 2
+
+
+def test_model_adapter_cost_budget_is_hard_and_does_not_record_overage():
+    class ExpensiveResponse:
+        def post(self, url, headers, json):
+            request = httpx.Request("POST", url)
+            return httpx.Response(200, request=request, json={
+                "choices": [], "usage": {"prompt_tokens": 4, "completion_tokens": 6},
+            })
+
+    adapter = ModelAdapter(ModelConfig(
+        base_url="https://example.test/v1", model="demo", api_key="secret",
+        max_cost_usd=0.005, input_cost_per_1k=1.0, output_cost_per_1k=1.0,
+    ), client=ExpensiveResponse())
+    try:
+        adapter.chat([{"role": "user", "content": "x"}])
+    except BudgetExceeded as exc:
+        assert "cost" in str(exc)
+    else:
+        raise AssertionError("an over-budget response must be rejected")
+    assert adapter.total_cost_usd == 0
 
 
 def test_report_workflow_is_idempotent_and_two_gate(monkeypatch, tmp_path):

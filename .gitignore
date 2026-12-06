@@ -33,3 +33,4 @@ reports/
 .idea/
 .vscode/
 .git-work/
+.tmp/

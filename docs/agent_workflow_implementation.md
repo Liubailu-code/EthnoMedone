@@ -10,11 +10,11 @@
 - `app/workflows.py`：`ResearchReportWorkflow` 的歧义确认、并行固定工具调用、范围审批、报告终审、内容哈希和幂等 `operation_key`；`IngestionWorkflow` 的 JSON/Markdown 语义/标题切片、失败隔离和审核队列。
 - `app/audit.py`：报告状态、审批、工具摘要与 SSE 回放支持显式配置 PostgreSQL；包含版本化迁移、并发幂等创建、按任务递增事件序号和状态/事件同事务写入。默认本地 SQLite 审计文件保持离线可用。报告状态可包含用户问题与证据片段，应用数据库应限制访问；原始语料文件和密钥不进入数据库迁移，入库切片留在本地 staging。
 - `app/mcp_server.py`：只读 MCP facade；可选安装 FastMCP 后以 `stdio` 暴露同一工具注册表，不接受任意 Cypher/SQL。
-- `compose.dev.yaml`、`scripts/dev_stack.ps1`：PostgreSQL 默认服务，Langfuse/Neo4j 使用 `full` profile；不挂载研究数据目录。
+- `compose.dev.yaml`、`scripts/dev_stack.ps1`：PostgreSQL 默认服务，`full` profile 提供固定版本的 Langfuse Web/Worker、ClickHouse、Redis、MinIO 与可选 Neo4j；应用审计库和 Langfuse 使用不同 PostgreSQL 数据库，不挂载研究数据目录。`dev_stack.ps1 -Action Up -Full` 先校验 Compose 插值，再使用 `--wait` 等待健康门禁。
 - `scripts/chunk_corpus.py`、`scripts/fetch_publications.py`：显式调用才会写入被忽略的 staging 目录，不自动导入 Neo4j。
 
 ## 验收边界
 
 `python -m pytest -q` 覆盖原有图/服务回归和 Agent/Workflow 离线契约。设置 `ETHNOMED_TEST_POSTGRES_URL` 后，`python -m pytest -q tests/test_audit.py` 会在指定测试库中创建临时 schema，验证双后端事务回滚、并发事件编号、重新打开后的状态/审批回读和 API 回放。2026-12-06 在隔离 PostgreSQL 17 上运行全量测试：52 通过、3 跳过；GitHub Actions 另配置 PostgreSQL 16 测试。
 
-当前持久化仍由确定性 runner 使用，不等同于 LangGraph Checkpointer、异步 worker 或故障后自动接管。启用 PostgreSQL 不会自动迁移本地 SQLite 历史，不影响 Neo4j 数据后端。Compose 一键健康验收、Langfuse、FastMCP 客户端和真实模型仍需独立联调。
+当前持久化仍由确定性 runner 使用，不等同于 LangGraph Checkpointer、异步 worker 或故障后自动接管。启用 PostgreSQL 不会自动迁移本地 SQLite 历史，不影响 Neo4j 数据后端。当前工作区未安装 Docker Desktop，因此本机未宣称 Compose/Langfuse 实跑通过；安装 Docker 后使用 `scripts/dev_stack.ps1 -Action Up -Full` 完成联合健康验收。FastMCP 客户端和真实模型仍需独立联调。

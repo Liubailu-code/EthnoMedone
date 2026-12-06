@@ -8,24 +8,52 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $compose = Join-Path $root 'compose.dev.yaml'
-if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
-    throw 'Docker Desktop is required for the development stack.'
+$docker = Get-Command docker -ErrorAction SilentlyContinue
+if (-not $docker) {
+    throw 'Docker Desktop with the Compose v2 plugin is required for the development stack.'
 }
 
-$profiles = if ($Full) { @('--profile','full') } else { @() }
-$args = @('compose','-f',$compose) + $profiles
+$composeArgs = @('compose', '--project-directory', $root, '-f', $compose)
+$envFile = Join-Path $root '.env'
+if (Test-Path -LiteralPath $envFile) {
+    $composeArgs += @('--env-file', $envFile)
+}
+if ($Full) {
+    $composeArgs += @('--profile', 'full')
+}
+
+function Invoke-Compose {
+    param([Parameter(Mandatory)][string[]]$Arguments)
+    & $docker.Source @composeArgs @Arguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "docker compose failed with exit code $LASTEXITCODE"
+    }
+}
+
 switch ($Action) {
     'Up' {
-        & docker @args up -d
-        & docker @args ps
-        Write-Output 'PostgreSQL: http://127.0.0.1:5432 (local protocol)'
-        if ($Full) { Write-Output 'Langfuse: http://127.0.0.1:3000; Neo4j browser: http://127.0.0.1:17474' }
+        # Validate interpolation before creating containers, then wait for every
+        # healthcheck so a successful command means the stack is usable.
+        Invoke-Compose @('config', '--quiet')
+        Invoke-Compose @('up', '-d', '--wait', '--wait-timeout', '180')
+        Invoke-Compose @('ps')
+        Write-Output 'PostgreSQL audit database: postgresql://127.0.0.1:5432/ethnomed'
+        if ($Full) {
+            Write-Output 'Langfuse: http://127.0.0.1:3000'
+            Write-Output 'Neo4j browser: http://127.0.0.1:17474'
+        }
     }
-    'Down' { & docker @args down }
-    'Status' { & docker @args ps }
+    'Down' {
+        Invoke-Compose @('down')
+    }
+    'Status' {
+        Invoke-Compose @('ps', '--all')
+    }
     'Reset' {
         $answer = Read-Host 'Reset removes local development volumes. Type RESET to continue'
-        if ($answer -ne 'RESET') { throw 'Reset cancelled.' }
-        & docker @args down -v
+        if ($answer -ne 'RESET') {
+            throw 'Reset cancelled.'
+        }
+        Invoke-Compose @('down', '-v')
     }
 }

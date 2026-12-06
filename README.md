@@ -201,10 +201,15 @@ python scripts/chunk_corpus.py path/to/your/licensed/source --output data/ingest
 The optional development stack can be managed on Windows with:
 
 ```powershell
+# Copy .env.example to .env and replace development secrets before sharing a host.
 ./scripts/dev_stack.ps1 -Action Up
 ./scripts/dev_stack.ps1 -Action Status
 ./scripts/dev_stack.ps1 -Action Down
+# Add -Full to include Langfuse v3, ClickHouse, Redis, MinIO and isolated Neo4j.
+./scripts/dev_stack.ps1 -Action Up -Full
 ```
+
+`Up` validates the Compose file and waits for healthchecks before returning. The default stack starts only PostgreSQL for report audit storage; the `full` profile starts observability and optional local Neo4j. The default local credentials are for development only.
 
 See [`docs/agent_workflow_implementation.md`](docs/agent_workflow_implementation.md) for implementation boundaries and [`implementation_plan.md`](implementation_plan.md) for the longer roadmap.
 

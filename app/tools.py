@@ -1,6 +1,8 @@
 """One registry shared by the deterministic workflow and optional LLM."""
-from pydantic import BaseModel, ConfigDict, Field
-from app import repository, retrieval
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from app import entity_details, entity_resolution, graph_analysis, repository, retrieval, service
 
 
 class QueryArgs(BaseModel):
@@ -92,7 +94,97 @@ def graph_compare(args):
     return service.graph_tool('compare',{'first_id':args.first_id,'second_id':args.second_id},args.limit)
 
 
-from app import service
+class ResolveEntityArgs(QueryArgs):
+    entity_type: Literal["Herb", "Compound", "Target"] | None = None
+
+
+class EntityProfileArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    entity_type: Literal["Herb", "Compound", "Target"]
+    entity_id: str = Field(pattern=r"^[HCT][0-9]{7}$")
+
+    @model_validator(mode="after")
+    def matching_type(self):
+        if self.entity_type[0] != self.entity_id[0]:
+            raise ValueError("entity_id must match entity_type")
+        return self
+
+
+_PROFILE_FIELDS = ("id", "name", "latin_name", "family", "molecular_formula",
+                   "gene_symbol", "organism", "uniprot_id", "identity_level")
+
+
+def _profile_fields(item):
+    return {key: value[:200] if isinstance(value, str) else value
+            for key in _PROFILE_FIELDS if (value := item.get(key)) is not None}
+
+
+def resolve_entity(args):
+    result = entity_resolution.search(args.query, args.limit, entity_type=args.entity_type, context=service.context())
+    return {**result, "items": [{**row, "item": _profile_fields(row["item"])} for row in result["items"]], "citations": []}
+
+
+def get_entity_profile(args):
+    result = entity_details.entity(args.entity_type.lower(), args.entity_id, context=service.context())
+    if result is None:
+        return {"error": "unknown_entity", "citations": []}
+    return {"item": _profile_fields(result["item"]), "entity_type": args.entity_type, "counts": result["counts"],
+            "read_context": result["read_context"], "profile": result["profile"],
+            "limitation": result["limitation"], "citations": []}
+
+
+_ANALYSES = {
+    "compare_many_herbs": (graph_analysis.CompareManyArgs, graph_analysis.compare_many, "共同成分"),
+    "summarize_herb_targets": (graph_analysis.TargetSummaryArgs, graph_analysis.summarize_targets, "成分与靶点关联"),
+}
+
+
+def _analysis_receipt(name, args, result):
+    ctx = result["read_context"]
+    release = ctx["core_release_id"]
+    arguments = args.model_dump()
+    label = _ANALYSES[name][2]
+    entity_id = arguments["herb_id"] if "herb_id" in arguments else arguments["herb_ids"][0]
+    details = "；".join(f"{row['id']} {row.get('name') or ''}"[:140] +
+                        (f"（{row['associations']} 条关联）" if "associations" in row else "") for row in result["items"])
+    scope = ", ".join(arguments.get("herb_ids") or [arguments["herb_id"]])
+    if arguments["source"]:
+        scope += f"；来源 {arguments['source']}"
+    if arguments.get("activity_type"):
+        scope += f"；活性类型 {arguments['activity_type']}"
+    if arguments.get("max_exact_value_nm") is not None:
+        scope += f"；仅标准化精确值不超过 {arguments['max_exact_value_nm']:g} nM"
+    if "distinct_targets" in result:
+        source_counts = "；".join(f"{row['source'][:100]}（{row['associations']} 条关联）" for row in result["sources"])
+        details = (f"涉及 {result['distinct_targets']} 个靶点和 {result['distinct_sources']} 个有记录的来源。"
+                   f"靶点：{details or '无'}。来源：{source_counts or '无'}")
+    return dict(id=service.pointer("a", {"name": name, "arguments": arguments, "context": ctx}),
+                title="固定图聚合查询凭据",
+                text=f"已发布核心版本 {release}；范围 {scope}；{label}共 {result['total']} 条。本页：{details or '无'}。数据库关联不代表临床疗效。",
+                source="project-query-receipt", entity_id=entity_id, source_version=release, identity_level="not_applicable")
+
+
+def _run_analysis(name, args):
+    result = _ANALYSES[name][1](args, context=service.context())
+    return {**result, "citations": [] if "error" in result else [_analysis_receipt(name, args, result)]}
+
+
+def read_analysis_receipt(payload):
+    if not isinstance(payload, dict) or set(payload) != {"name", "arguments", "context"}:
+        return None
+    name, ctx = payload["name"], payload["context"]
+    if not isinstance(name, str) or name not in _ANALYSES:
+        return None
+    if (not isinstance(ctx, dict) or set(ctx) != {"core_release_id", "evidence_release_id", "identity_release_id"}
+            or not ctx["core_release_id"]
+            or any(value is not None and (not isinstance(value, str) or not 1 <= len(value) <= 120) for value in ctx.values())):
+        return None
+    model, handler, _ = _ANALYSES[name]
+    args = model.model_validate(payload["arguments"])
+    result = handler(args, context=ctx)
+    return None if "error" in result else _analysis_receipt(name, args, {**result, "read_context": ctx})
+
+
 REGISTRY = {
     'search_herbs':(QueryArgs,'按主名、别名或业务 ID 解析药材；歧义必须澄清。',lambda a:{**service.search(a.query,a.limit),'citations':[]}),
     'get_compounds':(HerbArgs,'固定版本查询药材成分与总数。',graph_compounds),
@@ -101,6 +193,10 @@ REGISTRY = {
     'reverse_target':(TargetArgs,'靶点经成分反向关联药材。',lambda a:service.graph_tool('reverse_target',{'target_id':a.target_id,'source':a.source},a.limit)),
     'reverse_compound':(CompoundArgs,'成分反向关联药材。',lambda a:service.graph_tool('reverse_compound',{'compound_id':a.compound_id},a.limit)),
     'search_evidence':(QueryArgs,'仅返回项目静态方法说明；当前未接入真实文本检索。',lambda a:{'citations':[service.METHOD]}),
+    'resolve_entity':(ResolveEntityArgs,'按名称或业务 ID 解析药材、成分和靶点；返回候选，歧义须澄清。',resolve_entity),
+    'get_entity_profile':(EntityProfileArgs,'按业务 ID 获取精简实体档案及关系计数。',get_entity_profile),
+    'compare_many_herbs':(graph_analysis.CompareManyArgs,'求 2–5 味药材的全部共同成分；来源条件须为每味药材各自满足。',lambda a:_run_analysis("compare_many_herbs",a)),
+    'summarize_herb_targets':(graph_analysis.TargetSummaryArgs,'在图内按靶点和来源统计去重关联；可按活性类型及标准化精确值筛选。',lambda a:_run_analysis("summarize_herb_targets",a)),
 }
 
 

@@ -111,6 +111,9 @@ def get_evidence(identifier):
             if set(payload)!={'record','release'}:return None
             row=evidence.record(payload['record'],payload['release'])
             return source_document(row,payload['release']) if row else None
+        if prefix=='a':
+            from app.tools import read_analysis_receipt
+            return read_analysis_receipt(payload)
         if prefix=='q':
             if set(payload)!={'name','arguments','context'}:return None
             name=payload['name'];args=payload['arguments'];ctx=payload['context']

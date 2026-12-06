@@ -12,9 +12,12 @@
 - `app/mcp_server.py`：只读 MCP facade；可选安装 FastMCP 后以 `stdio` 暴露同一工具注册表，不接受任意 Cypher/SQL。
 - `compose.dev.yaml`、`scripts/dev_stack.ps1`：PostgreSQL 默认服务，`full` profile 提供固定版本的 Langfuse Web/Worker、ClickHouse、Redis、MinIO 与可选 Neo4j；应用审计库和 Langfuse 使用不同 PostgreSQL 数据库，不挂载研究数据目录。`dev_stack.ps1 -Action Up -Full` 先校验 Compose 插值，再使用 `--wait` 等待健康门禁。
 - `scripts/chunk_corpus.py`、`scripts/fetch_publications.py`：显式调用才会写入被忽略的 staging 目录，不自动导入 Neo4j。
+- Phase 1 结构工具：`resolve_entity`、`get_entity_profile`、`compare_many_herbs`、`summarize_herb_targets` 已接入 Neo4j 工具注册表，保持 SQLite 基线及原双药比较契约不变。共同成分要求每味药材分别满足精确来源筛选；靶点和来源统计按图中的成分—靶点关系去重，不计实验次数。数值筛选要求指定活性类型，只接受带 `=` 且有正值 `standard_value_nM` 的记录，不把 `<`、`>` 或缺失值当精确值。两项聚合结果使用可回读的版本化查询凭据，不冒充来源台账记录。
 
 ## 验收边界
 
 `python -m pytest -q` 覆盖原有图/服务回归和 Agent/Workflow 离线契约。设置 `ETHNOMED_TEST_POSTGRES_URL` 后，`python -m pytest -q tests/test_audit.py` 会在指定测试库中创建临时 schema，验证双后端事务回滚、并发事件编号、重新打开后的状态/审批回读和 API 回放。2026-12-06 在隔离 PostgreSQL 17 上运行全量测试：52 通过、3 跳过；GitHub Actions 另配置 PostgreSQL 16 测试。
 
 当前持久化仍由确定性 runner 使用，不等同于 LangGraph Checkpointer、异步 worker 或故障后自动接管。启用 PostgreSQL 不会自动迁移本地 SQLite 历史，不影响 Neo4j 数据后端。当前工作区未安装 Docker Desktop，因此本机未宣称 Compose/Langfuse 实跑通过；安装 Docker 后使用 `scripts/dev_stack.ps1 -Action Up -Full` 完成联合健康验收。FastMCP 客户端和真实模型仍需独立联调。
+
+Phase 1 图聚合已在隔离的本地 Neo4j 5.26.34 Community、两版合成发布上验证，启用 `ETHNOMED_GRAPH_TESTS=1` 后全量测试 **64 通过、4 跳过**（未同时启用 PostgreSQL 测试库）。未修改真实图谱或原始语料。语料清洗验收、独立 `Document/Chunk` 发布及全文/向量索引仍待实现。

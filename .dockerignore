@@ -1,0 +1,9 @@
+*
+!requirements-lock.txt
+!app/
+!app/**
+!web/
+!web/**
+!scripts/
+!scripts/**
+**/__pycache__

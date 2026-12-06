@@ -1,0 +1,102 @@
+from __future__ import annotations
+
+import json
+from contextlib import nullcontext
+
+import httpx
+
+from app.audit import AuditStore
+from app.guards import inspect_input, validate_claims
+from app.model_adapter import ModelAdapter, ModelConfig, ModelAdapterError
+from app.workflows import IngestionWorkflow, ResearchReportWorkflow, chunk_markdown
+
+
+def test_guards_reject_clinical_and_validate_citations():
+    decision = inspect_input("请告诉我黄芩怎么吃以及剂量")
+    assert not decision.allowed and decision.category == "clinical"
+    pool = {"doc:1": {"id": "doc:1", "text": "当前快照中收录 2 条关系。"}}
+    claims, used, violations = validate_claims(
+        {"claims": [{"text": "当前快照中收录 2 条关系。", "citation_ids": ["doc:1"]}]}, pool
+    )
+    assert claims and used == ["doc:1"] and not violations
+    _, _, violations = validate_claims(
+        {"claims": [{"text": "当前快照中收录 3 条关系。", "citation_ids": ["doc:1"]}]}, pool
+    )
+    assert "numeric_mismatch" in violations
+
+
+def test_model_adapter_requires_explicit_configuration():
+    adapter = ModelAdapter(ModelConfig())
+    assert not adapter.configured
+    try:
+        adapter.chat([{"role": "user", "content": "x"}])
+    except ModelAdapterError:
+        pass
+    else:
+        raise AssertionError("unconfigured adapter must not silently degrade")
+    assert ModelAdapter.degraded("chat", "offline").degraded
+
+
+def test_model_adapter_retries_and_records_usage():
+    class FakeClient:
+        def __init__(self):
+            self.calls = 0
+
+        def post(self, url, headers, json):
+            self.calls += 1
+            request = httpx.Request("POST", url)
+            if self.calls == 1:
+                return httpx.Response(500, request=request)
+            return httpx.Response(200, request=request, json={"choices": [], "usage": {"prompt_tokens": 4, "completion_tokens": 6}})
+
+    fake = FakeClient()
+    adapter = ModelAdapter(ModelConfig(base_url="https://example.test/v1", model="demo", api_key="secret", max_retries=1), client=fake)
+    result = adapter.chat([{"role": "user", "content": "x"}])
+    assert fake.calls == 2 and result.output_tokens == 6
+
+
+def test_report_workflow_is_idempotent_and_two_gate(monkeypatch, tmp_path):
+    from app import service, tools
+
+    monkeypatch.setattr(service, "request_scope", lambda *args, **kwargs: nullcontext())
+
+    def execute(name, arguments):
+        if name == "search_herbs":
+            return {"items": [{"id": "H0000001", "name": "黄芩"}], "resolution": "unique_exact", "citations": []}
+        if name == "get_compounds":
+            return {"herb": {"id": "H0000001", "name": "黄芩"}, "citations": [{"id": "doc:compound", "text": "黄芩关联成分记录。"}]}
+        if name == "get_targets":
+            return {"items": [], "citations": []}
+        raise AssertionError(name)
+
+    monkeypatch.setattr(tools, "execute", execute)
+    store = AuditStore(tmp_path / "audit.sqlite")
+    workflow = ResearchReportWorkflow(store)
+    first = workflow.start("黄芩的科研证据", subjects=["黄芩"], operation_key="demo")
+    second = workflow.start("不同问题", subjects=["黄连"], operation_key="demo")
+    assert first["run_id"] == second["run_id"]
+    state = workflow.advance(first["run_id"], clarification=["黄芩"])
+    assert state["status"] == "gathering"
+    state = workflow.advance(first["run_id"])
+    assert state["status"] == "waiting_scope_review"
+    state = workflow.approve_scope(first["run_id"], reviewer="reviewer")
+    assert state["status"] == "approved_scope"
+    state = workflow.advance(first["run_id"])
+    assert state["status"] == "waiting_final_review"
+    state = workflow.approve_final(first["run_id"], reviewer="reviewer")
+    assert state["status"] == "approved_final"
+    assert workflow.advance(first["run_id"])["status"] == "completed"
+    assert len(store.replay_events(first["run_id"])) >= 5
+
+
+def test_ingestion_chunking_and_duplicate_stage(tmp_path):
+    source = tmp_path / "sample.md"
+    source.write_text("# 标题\n正文内容\n## 章节\n第二段", encoding="utf-8")
+    store = AuditStore(tmp_path / "audit.sqlite")
+    workflow = IngestionWorkflow(store)
+    first = workflow.stage(source)
+    second = workflow.stage(source)
+    assert first["run_id"] == second["run_id"]
+    assert first["status"] == "waiting_review" and first["chunks"]
+    approved = workflow.approve(first["run_id"], reviewer="reviewer")
+    assert approved["status"] == "ready_to_publish"

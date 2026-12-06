@@ -1,0 +1,226 @@
+# EthnoMedOne
+
+[![CI](https://github.com/Liubailu-code/EthnoMedone/actions/workflows/check.yml/badge.svg)](https://github.com/Liubailu-code/EthnoMedone/actions/workflows/check.yml)
+
+EthnoMedOne is an evidence-oriented research assistant for ethnomedicine and network-pharmacology exploration. It combines a parameterized Neo4j graph, deterministic tools, an optional model adapter, and approval-aware research workflows in one FastAPI application.
+
+The project is designed to be useful without an LLM or a private dataset. You can run the synthetic demo locally, connect your own published graph snapshot, or integrate an OpenAI-compatible provider when you need natural-language planning.
+
+> This project supports research and data exploration. It does not diagnose conditions, prescribe treatments, or establish clinical efficacy or causality.
+
+## Highlights
+
+- **Deterministic graph tools**: entity resolution, herb/compound/target traversal, comparison, reverse lookup, evidence lookup, pagination, and fixed read contexts.
+- **Controlled research agent**: bounded tool calling, explicit budgets, ambiguity clarification, citation validation, and an offline mode that does not require model credentials.
+- **Recoverable workflows**: report research with scope and final approvals, staged document ingestion, idempotent operation keys, content-hash approvals, checkpoint state, and replayable SSE events.
+- **Safety boundaries**: clinical-use refusal, prompt-injection filtering, fixed tool allowlists, no model-generated SQL/Cypher, and numerical/comparison-symbol checks on claims.
+- **Read-only MCP facade**: expose the same tool registry to a local MCP client when the optional MCP dependency is installed.
+- **Source-aware ingestion**: semantic JSON chunking, heading-aware Markdown chunking, public abstract fetch scaffolding, and staging-only ingestion that never writes the primary graph implicitly.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI[Web UI / REST / MCP] --> G[Input guards]
+    G --> A[InteractiveResearchAgent]
+    G --> W[ResearchReportWorkflow]
+    W --> H[Human approval gates]
+    A --> T[Typed tool registry]
+    H --> T
+    T --> N[(Neo4j published graph)]
+    T --> E[(Evidence and source records)]
+    A --> O[Output validation]
+    W --> O
+    W --> S[(Audit and checkpoint store)]
+    O --> UI
+```
+
+The default application path is read-only. Every graph operation uses a named, parameterized tool; arbitrary SQL, Cypher, file paths, and model-generated execution plans are not accepted by the tool layer.
+
+## Quick Start
+
+### 1. Install
+
+Python 3.12 or newer is required.
+
+```bash
+git clone https://github.com/Liubailu-code/EthnoMedone.git
+cd EthnoMedone
+
+python -m venv .venv
+# Linux/macOS
+source .venv/bin/activate
+# Windows PowerShell
+# .venv\Scripts\Activate.ps1
+
+python -m pip install --upgrade pip
+python -m pip install -e ".[dev]"
+```
+
+### 2. Run the synthetic offline demo
+
+The demo database is generated locally and is intentionally synthetic. It is ignored by Git and must not be treated as scientific data.
+
+```bash
+python scripts/create_demo.py
+```
+
+Linux/macOS:
+
+```bash
+export ETHNOMED_BACKEND=sqlite-baseline
+export ETHNOMED_DB=data/ethnomedone.sqlite
+python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+Windows PowerShell:
+
+```powershell
+$env:ETHNOMED_BACKEND = "sqlite-baseline"
+$env:ETHNOMED_DB = "data/ethnomedone.sqlite"
+python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+Open `http://127.0.0.1:8000`. API documentation is available at `/docs`; liveness and readiness checks are `/api/health` and `/api/ready`.
+
+### 3. Optional Neo4j container demo
+
+The repository also includes a synthetic Neo4j Compose setup. It does not mount or copy a private research dataset.
+
+```bash
+# Set a local-only password before starting the stack.
+export NEO4J_PASSWORD=change-me-for-local-dev
+docker compose up --build
+```
+
+The application is published on `http://127.0.0.1:8000`. For the companion PostgreSQL and observability services, see [`compose.dev.yaml`](compose.dev.yaml) and `scripts/dev_stack.ps1`.
+
+## API Surface
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /api/ask` | Backward-compatible deterministic or model-assisted question answering |
+| `POST /api/research` | Controlled `InteractiveResearchAgent` execution (`offline`, `llm`, or explicit-degradation `auto`) |
+| `GET /api/graph/resolve` | Resolve Herb, Compound, or Target candidates |
+| `GET /api/graph/herbs/{id}/compounds` | Paginated herb-to-compound traversal |
+| `GET /api/graph/compare` | Exact common-compound comparison for two herbs |
+| `GET /api/graph/targets/{id}/herbs` | Reverse target lookup |
+| `GET /api/graph/herbs/{id}/subgraph` | Bounded local subgraph |
+| `GET /api/evidence/{id}` | Read a validated evidence record |
+| `POST /api/workflows/reports` | Start a recoverable research-report workflow |
+| `POST /api/workflows/reports/{run_id}/resume` | Supply clarification and resume a waiting run |
+| `POST /api/workflows/reports/{run_id}/scope-approval` | Approve the proposed research scope |
+| `POST /api/workflows/reports/{run_id}/final-approval` | Approve a content-hash-bound report draft |
+| `GET /api/workflows/{run_id}/events/stream` | Replay workflow events as SSE |
+| `POST /api/workflows/ingest/stage` | Stage a local JSON/Markdown source for review |
+
+Example request:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/research \
+  -H "Content-Type: application/json" \
+  -d '{"question":"H0003668有哪些成分？","mode":"offline","top_k":6}'
+```
+
+## Agent and Workflow Usage
+
+The core objects can also be used directly from Python:
+
+```python
+from app.interactive_agent import InteractiveResearchAgent
+from app.workflows import ResearchReportWorkflow
+
+answer = InteractiveResearchAgent().run(
+    "H0003668有哪些成分？",
+    mode="offline",
+)
+
+workflow = ResearchReportWorkflow()
+state = workflow.start(
+    "比较两个候选药材的成分与靶点证据",
+    subjects=["H0003668", "H0001115"],
+)
+state = workflow.advance(state["run_id"], clarification=state["subjects"])
+```
+
+Workflow states are explicit: `waiting_input`, `waiting_scope_review`, `waiting_final_review`, `completed`, `rejected`, and `failed`. Approval records are bound to the release id and content hash so an edited draft cannot reuse an old approval.
+
+## Optional Model and MCP Integrations
+
+The base installation is offline-first. To enable the optional integrations:
+
+```bash
+python -m pip install -e ".[industrial]"
+```
+
+Copy the relevant variables from [`.env.example`](.env.example) into your shell or process manager. The application does not load a `.env` file automatically, and real credentials must never be committed.
+
+The model adapter supports OpenAI-compatible chat, embedding, and reranking endpoints with concurrency limits, timeouts, bounded retries, circuit breaking, and token/cost budgets. Provider failures are not silently converted into model output; `auto` mode marks its deterministic fallback as `degraded`.
+
+To inspect the read-only MCP contract without a provider:
+
+```bash
+python scripts/mcp_smoke.py
+```
+
+With the optional `mcp` package installed, run the stdio server with:
+
+```bash
+python -m app.mcp_server
+```
+
+## Data and Licensing Boundaries
+
+- No private dataset, original book, database dump, embedding cache, or runtime report is included in this repository.
+- `scripts/create_demo.py` creates synthetic records only for software demonstrations and tests.
+- Bring your own licensed data through a controlled import pipeline. `scripts/chunk_corpus.py` writes only to the ignored staging directory; it does not publish to Neo4j.
+- Public-API ingestion must respect the source provider's terms, rate limits, and attribution requirements.
+- Identity match levels and graph associations are data-quality metadata. They are not efficacy, safety, or clinical evidence grades.
+- The project does not redistribute upstream datasets or source books. Check the notices in `web/assets/` before redistributing third-party assets.
+
+## Development
+
+Run the deterministic test suite:
+
+```bash
+python -m pytest -q
+python scripts/evaluate.py
+```
+
+Useful local commands:
+
+```bash
+python scripts/run_research_workflow.py "黄芩的科研证据" H0003668
+python scripts/chunk_corpus.py path/to/your/licensed/source --output data/ingest-staging/chunks.jsonl
+```
+
+The optional development stack can be managed on Windows with:
+
+```powershell
+./scripts/dev_stack.ps1 -Action Up
+./scripts/dev_stack.ps1 -Action Status
+./scripts/dev_stack.ps1 -Action Down
+```
+
+See [`docs/agent_workflow_implementation.md`](docs/agent_workflow_implementation.md) for implementation boundaries and [`implementation_plan.md`](implementation_plan.md) for the longer roadmap.
+
+## Project Layout
+
+```text
+app/       FastAPI application, graph tools, Agent, Workflow, guards, audit, MCP
+scripts/   Synthetic demo, ingestion helpers, workflow CLI, stack helpers
+tests/     Unit and contract tests; no private source data is required
+web/       Small static client for the REST API
+docs/      Architecture and implementation notes
+```
+
+## Contributing
+
+Issues and pull requests are welcome. Please keep changes reproducible and data-minimal:
+
+1. Add or update tests for behavior changes.
+2. Do not commit source books, private datasets, database files, credentials, or runtime output.
+3. Keep graph access behind typed tools and parameterized queries.
+4. Preserve explicit uncertainty, provenance, and clinical-safety boundaries in user-facing output.
+
+Before opening a pull request, run `python -m pytest -q` and include the relevant test output in the PR description.

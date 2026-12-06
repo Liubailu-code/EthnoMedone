@@ -1,0 +1,37 @@
+name: Check
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      neo4j:
+        image: neo4j:5.26.34-community
+        env:
+          NEO4J_AUTH: neo4j/ci-synthetic-local-only
+        ports: ["7687:7687"]
+        options: >-
+          --health-cmd "cypher-shell -u neo4j -p ci-synthetic-local-only 'RETURN 1'"
+          --health-interval 10s --health-timeout 5s --health-retries 15
+    env:
+      NEO4J_URI: bolt://localhost:7687
+      NEO4J_PASSWORD: ci-synthetic-local-only
+      ETHNOMED_BACKEND: neo4j
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements-lock.txt
+      - run: python -m pytest -q
+      - run: python scripts/create_demo.py
+      - run: python scripts/evaluate.py
+      - run: python scripts/synthetic_demo.py generate runtime/synthetic-demo
+      - run: python scripts/synthetic_demo.py install runtime/synthetic-demo --activate
+      - run: python -m pytest -q
+        env:
+          ETHNOMED_GRAPH_TESTS: '1'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: development-evaluation
+          path: reports/evaluation.json

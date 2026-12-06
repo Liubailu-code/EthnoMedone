@@ -1,0 +1,9 @@
+import {$,api,readContext,contextUrl,node,table,version,candidates,nextPage,guarded,initGraph,initializePage} from './ui.js';
+import {entityLink} from './entity-links.js';
+async function resolve(field){const value=$('#'+field).value.trim();const out=await api('/api/graph/herbs',{q:value,limit:20});const box=$('#'+field+'-candidates');box.replaceChildren();if(out.resolution!=='unique_exact'){candidates(box,out,h=>{$('#'+field).value=h.id;$('#'+field+'-help').textContent=h.name+' · '+h.id;box.replaceChildren();});return null;}$('#'+field+'-help').textContent=out.items[0].item.name+' · '+out.items[0].item.id;return out.items[0].item.id;}
+function rows(items,context){return table(['成分详情','ID'],items.map(r=>[entityLink('compound',r,context),r.id]));}
+$('#compare-form').addEventListener('submit',e=>{e.preventDefault();guarded(e.submitter,async()=>{
+ $('#comparison').replaceChildren();const [first,second]=await Promise.all([resolve('first'),resolve('second')]);if(!first||!second)throw new Error('请先从候选中选择明确药材，再计算交集。');if(first===second)throw new Error('请选择两味不同药材。');
+ const out=await api('/api/graph/compare',{first_id:first,second_id:second,limit:100});history.replaceState(null,'',contextUrl('/compare.html',{first,second}));$('#comparison').replaceChildren(node('p',`当前版本共有 ${out.total} 个共同成分。`),version(out.release_id),rows(out.items,out.read_context));nextPage($('#comparison'),out,'/api/graph/compare',{first_id:first,second_id:second,limit:100},items=>rows(items,out.read_context));
+ });});
+initializePage(async()=>{const status=await initGraph();if(status.data_mode==='synthetic'){for(const [key,id,name]of [['first','H0000001','合成甲药'],['second','H0000002','合成乙药']]){$('#'+key).value=id;$('#'+key+'-help').textContent=name+' · '+id;}}const p=new URLSearchParams(location.search);for(const key of ['first','second'])if(p.get(key)){$('#'+key).value=p.get(key).slice(0,120);$('#'+key+'-help').textContent='已从链接带入，请核对实体。';}});

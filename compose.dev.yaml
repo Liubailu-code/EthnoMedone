@@ -1,0 +1,56 @@
+name: ethnomedone-dev
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ethnomed
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ethnomed-local-only}
+      POSTGRES_DB: ethnomed
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - ethnomed-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ethnomed -d ethnomed"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Observability is opt-in because the full Langfuse distribution also needs
+  # its own ClickHouse/Redis stack. It never receives Neo4j source data.
+  langfuse:
+    image: langfuse/langfuse:latest
+    profiles: [full]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://ethnomed:${POSTGRES_PASSWORD:-ethnomed-local-only}@postgres:5432/ethnomed
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-local-development-secret-change-me}
+      SALT: ${LANGFUSE_SALT:-local-development-salt-change-me}
+      HOSTNAME: 0.0.0.0
+    ports:
+      - "127.0.0.1:3000:3000"
+
+  neo4j:
+    image: neo4j:5.26.34-community
+    profiles: [full]
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-dev-synthetic-local-only}
+      NEO4J_server_memory_heap_max__size: 512m
+      NEO4J_server_memory_pagecache_size: 128m
+    ports:
+      - "127.0.0.1:17474:7474"
+      - "127.0.0.1:17687:7687"
+    volumes:
+      - ethnomed-neo4j:/data
+    healthcheck:
+      test: ["CMD-SHELL", "cypher-shell -u neo4j -p \"$${NEO4J_AUTH#*/}\" 'RETURN 1' >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  ethnomed-postgres:
+  ethnomed-neo4j:

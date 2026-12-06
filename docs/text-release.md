@@ -29,4 +29,33 @@ python scripts/publish_text_corpus.py data/ingest-staging/corpus-v1 data/ingest-
 
 4. From a trusted administrator shell with the intended Neo4j connection configured, append `--publish`. To replace an existing release, also pass `--expected-current text-...` with the observed text release ID. The selected chunks are the **entire** new release for that core, not an append. Historical published versions remain available by explicit ID; re-running an old manifest will not reactivate it.
 
-Publication requires between 1 and 500 chunk approvals, each linked to 1 to 8 distinct structured entities. Each release is limited to an 8 MiB serialized projection. A failed graph write or reconciliation rolls back text data and the current pointer together. Review decisions, hashes, and counts are stored in the release snapshot. This is a trusted operator workflow, not a license-verification service, authentication layer, or approval UI. Full-text/vector indexing and source-withdrawal workflows are separate.
+Publication requires between 1 and 500 chunk approvals, each linked to 1 to 8 distinct structured entities. Each release is limited to an 8 MiB serialized projection. A failed graph write or reconciliation rolls back text data and the current pointer together. Review decisions, hashes, and counts are stored in the release snapshot. This is a trusted operator workflow, not a license-verification service, authentication layer, or approval UI.
+
+## Text indexes
+
+From the same administrator environment, initialize the optional indexes and await `ONLINE`:
+
+```bash
+python scripts/index_text_corpus.py initialize
+```
+
+New publications are eligible for the synchronous CJK full-text index immediately after commit. For a release published before index support, run `python scripts/index_text_corpus.py backfill-fulltext <core-release-id> <text-release-id>`. The command tags only approved research chunks from that published release.
+
+Import explicitly generated vectors with `python scripts/index_text_corpus.py import-embeddings <core-release-id> <embedding-bundle.json>`. The file must live in local ignored storage and carry the following fields:
+
+```json
+{
+  "text_release_id": "text-<published release hash>",
+  "model_revision": "fixture-v1",
+  "dimensions": 3,
+  "rows": [
+    {
+      "chunk_id": "chunk:<printed approved chunk ID>",
+      "content_hash": "<hash of the exact indexed text>",
+      "vector": [1.0, 0.0, 0.0]
+    }
+  ]
+}
+```
+
+Use an explicit provider/model/revision identifier. One import must cover every approved chunk in a release for that model revision; retries are idempotent and changed vectors require a new revision. The shared cosine index supports different dimensions, but any future retrieval caller must filter by both release and model revision. The command does not generate embeddings, transmit text, or enable retrieval. The two optional indexes do not gate core graph readiness. See the Neo4j 5 [full-text](https://neo4j.com/docs/cypher-manual/5/indexes/search-indexes/full-text-indexes/) and [vector](https://neo4j.com/docs/cypher-manual/5/indexes/search-indexes/vector-indexes/) documentation.

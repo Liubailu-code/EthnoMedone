@@ -155,7 +155,7 @@ REQUIRED_INDEXES = frozenset({
 def index_readiness(indexes):
     present={r['name'] for r in indexes}
     missing=sorted(REQUIRED_INDEXES-present)
-    return not missing and all(r['state']=='ONLINE' for r in indexes), missing
+    return not missing and all(r['state']=='ONLINE' for r in indexes if r['name'] in REQUIRED_INDEXES), missing
 
 
 def status() -> dict:

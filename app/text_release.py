@@ -164,7 +164,7 @@ def publish(folder: Path, review: CorpusReview, *, expected_current: str | None 
         tx.run("""UNWIND $rows AS row CREATE (d:Document)
             SET d=row,d.release_id=$id""", **params, rows=release["documents"]).consume()
         tx.run("""UNWIND $rows AS row MATCH (d:Document {release_id:$id,id:row.document_id})
-            CREATE (c:Chunk)-[:FROM_DOCUMENT]->(d)
+            CREATE (c:Chunk:PublishedTextChunk)-[:FROM_DOCUMENT]->(d)
             SET c=row,c.release_id=$id""", **params, rows=release["chunks"]).consume()
         for prefix, label in _LABELS.items():
             rows = [row for row in release["mentions"] if row["entity_id"].startswith(prefix)]

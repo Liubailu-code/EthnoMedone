@@ -13,7 +13,7 @@
 - `compose.dev.yaml`、`scripts/dev_stack.ps1`：PostgreSQL 默认服务，`full` profile 提供固定版本的 Langfuse Web/Worker、ClickHouse、Redis、MinIO 与可选 Neo4j；应用审计库和 Langfuse 使用不同 PostgreSQL 数据库，不挂载研究数据目录。`dev_stack.ps1 -Action Up -Full` 先校验 Compose 插值，再使用 `--wait` 等待健康门禁。
 - `scripts/chunk_corpus.py`：构建、校验仅存于本地的语料暂存包。嵌套 JSON 以明确字段映射提取并保留 JSON Pointer，Markdown 保留标题层级和含末节在内的准确行号。稳定 ID、计数、文件哈希和文档端点可对账；识别出的 `clinical_restricted` 与其余待审片段分文件存储。规则分区不是内容安全认证，所有输出仍为 `extracted_unverified`。HTTP 暂存默认关闭，显式开启后仅接收语料根下的相对路径且不返回原文。
 - `scripts/fetch_publications.py`：用 PubMed ESearch 固定匹配总数和 PMID 清单，EFetch 按批取回结构化摘要、DOI、期刊、年份、MeSH 和版权声明；每批对账后保存断点，全部完成后才生成可切片的本地 JSON。无摘要记录单独计数，不生成空文档。按 [NCBI 数据使用要求](https://www.ncbi.nlm.nih.gov/home/about/policies/) 限速；产物保持未审核，授权状态未知，不自动发布或链接实体。本轮使用模拟 E-utilities 响应验证，没有启动真实大批量采集。
-- [本地文本发布](text-release.md)：审核清单绑定暂存包、片段哈希、使用依据和核心版本。仅管理员命令可写入 `Document/Chunk`、来源边与人工核对的 `MENTIONS`，逐项读回对账后同事务更新 `TextState`。受限片段不能进入发布，历史版本重跑不会切回旧指针。尚未接入问答或建立索引。
+- [本地文本发布与索引](text-release.md)：审核清单绑定暂存包、片段哈希、使用依据和核心版本；读回对账后同事务更新 `TextState`。CJK 全文索引只覆盖审核通过的发布片段；余弦向量以片段哈希、发布版本及模型版本绑定，独立于不可变文本投影。索引尚未接入问答。
 - Phase 1 结构工具：`resolve_entity`、`get_entity_profile`、`compare_many_herbs`、`summarize_herb_targets` 已接入 Neo4j 工具注册表，保持 SQLite 基线及原双药比较契约不变。共同成分要求每味药材分别满足精确来源筛选；靶点和来源统计按图中的成分—靶点关系去重，不计实验次数。数值筛选要求指定活性类型，只接受带 `=` 且有正值 `standard_value_nM` 的记录，不把 `<`、`>` 或缺失值当精确值。两项聚合结果使用可回读的版本化查询凭据，不冒充来源台账记录。
 
 ## 验收边界
@@ -22,4 +22,4 @@
 
 当前持久化仍由确定性 runner 使用，不等同于 LangGraph Checkpointer、异步 worker 或故障后自动接管。启用 PostgreSQL 不会自动迁移本地 SQLite 历史，不影响 Neo4j 数据后端。当前工作区未安装 Docker Desktop，因此本机未宣称 Compose/Langfuse 实跑通过；安装 Docker 后使用 `scripts/dev_stack.ps1 -Action Up -Full` 完成联合健康验收。FastMCP 客户端和真实模型仍需独立联调。
 
-Phase 1 图聚合及审核后文本发布均在隔离的本地 Neo4j 5.26.34 Community 合成数据上验证。本地语料暂存已对 27 份 JSON 和 35 份 Markdown 做只读格式核对，无空文件产出，未落盘真实语料片段。未修改真实图谱或原始语料。真实内容审核、自动实体链接建议及全文/向量索引仍待实施。
+Phase 1 图聚合、文本发布、CJK 全文与余弦向量索引均在隔离的本地 Neo4j 5.26.34 Community 合成数据上验证；两索引均为 `ONLINE`。本地语料暂存已对 27 份 JSON 和 35 份 Markdown 做只读格式核对，无空文件产出，未落盘真实语料片段。未修改真实图谱或原始语料。真实内容审核、自动实体链接建议、真实模型向量、中文分词消融与混合检索仍待实施。

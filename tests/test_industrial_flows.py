@@ -8,7 +8,7 @@ import httpx
 from app.audit import AuditStore
 from app.guards import inspect_input, validate_claims
 from app.model_adapter import BudgetExceeded, CircuitOpen, ModelAdapter, ModelConfig, ModelAdapterError
-from app.workflows import IngestionWorkflow, ResearchReportWorkflow, chunk_markdown
+from app.workflows import IngestionWorkflow, ResearchReportWorkflow
 
 
 def test_guards_reject_clinical_and_validate_citations():

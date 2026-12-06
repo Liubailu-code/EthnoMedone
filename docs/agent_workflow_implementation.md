@@ -11,7 +11,8 @@
 - `app/audit.py`：报告状态、审批、工具摘要与 SSE 回放支持显式配置 PostgreSQL；包含版本化迁移、并发幂等创建、按任务递增事件序号和状态/事件同事务写入。默认本地 SQLite 审计文件保持离线可用。报告状态可包含用户问题与证据片段，应用数据库应限制访问；原始语料文件和密钥不进入数据库迁移，入库切片留在本地 staging。
 - `app/mcp_server.py`：只读 MCP facade；可选安装 FastMCP 后以 `stdio` 暴露同一工具注册表，不接受任意 Cypher/SQL。
 - `compose.dev.yaml`、`scripts/dev_stack.ps1`：PostgreSQL 默认服务，`full` profile 提供固定版本的 Langfuse Web/Worker、ClickHouse、Redis、MinIO 与可选 Neo4j；应用审计库和 Langfuse 使用不同 PostgreSQL 数据库，不挂载研究数据目录。`dev_stack.ps1 -Action Up -Full` 先校验 Compose 插值，再使用 `--wait` 等待健康门禁。
-- `scripts/chunk_corpus.py`、`scripts/fetch_publications.py`：显式调用才会写入被忽略的 staging 目录，不自动导入 Neo4j。
+- `scripts/chunk_corpus.py`：构建、校验仅存于本地的语料暂存包。嵌套 JSON 以明确字段映射提取并保留 JSON Pointer，Markdown 保留标题层级和含末节在内的准确行号。稳定 ID、计数、文件哈希和文档端点可对账；识别出的 `clinical_restricted` 与其余待审片段分文件存储。规则分区不是内容安全认证，所有输出仍为 `extracted_unverified`。HTTP 暂存默认关闭，显式开启后仅接收语料根下的相对路径且不返回原文。
+- `scripts/fetch_publications.py`：现有 PubMed 纳入流程仍只输出元数据；真实摘要采集与合规入库不在本轮验收范围。
 - Phase 1 结构工具：`resolve_entity`、`get_entity_profile`、`compare_many_herbs`、`summarize_herb_targets` 已接入 Neo4j 工具注册表，保持 SQLite 基线及原双药比较契约不变。共同成分要求每味药材分别满足精确来源筛选；靶点和来源统计按图中的成分—靶点关系去重，不计实验次数。数值筛选要求指定活性类型，只接受带 `=` 且有正值 `standard_value_nM` 的记录，不把 `<`、`>` 或缺失值当精确值。两项聚合结果使用可回读的版本化查询凭据，不冒充来源台账记录。
 
 ## 验收边界
@@ -20,4 +21,4 @@
 
 当前持久化仍由确定性 runner 使用，不等同于 LangGraph Checkpointer、异步 worker 或故障后自动接管。启用 PostgreSQL 不会自动迁移本地 SQLite 历史，不影响 Neo4j 数据后端。当前工作区未安装 Docker Desktop，因此本机未宣称 Compose/Langfuse 实跑通过；安装 Docker 后使用 `scripts/dev_stack.ps1 -Action Up -Full` 完成联合健康验收。FastMCP 客户端和真实模型仍需独立联调。
 
-Phase 1 图聚合已在隔离的本地 Neo4j 5.26.34 Community、两版合成发布上验证，启用 `ETHNOMED_GRAPH_TESTS=1` 后全量测试 **64 通过、4 跳过**（未同时启用 PostgreSQL 测试库）。未修改真实图谱或原始语料。语料清洗验收、独立 `Document/Chunk` 发布及全文/向量索引仍待实现。
+Phase 1 图聚合已在隔离的本地 Neo4j 5.26.34 Community、两版合成发布上验证，启用 `ETHNOMED_GRAPH_TESTS=1` 后全量测试 **64 通过、4 跳过**（未同时启用 PostgreSQL 测试库）。本地语料暂存随后通过离线回归 **64 通过、8 跳过**；对 27 份 JSON 和 35 份 Markdown 做了只读格式核对，无空文件产出，未落盘任何真实语料片段。未修改真实图谱或原始语料。审核、实体链接、独立 `Document/Chunk` 发布及全文/向量索引仍待实现。

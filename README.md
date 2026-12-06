@@ -112,7 +112,7 @@ The application is published on `http://127.0.0.1:8000`. For the companion Postg
 | `POST /api/workflows/reports/{run_id}/scope-approval` | Approve the proposed research scope |
 | `POST /api/workflows/reports/{run_id}/final-approval` | Approve a content-hash-bound report draft |
 | `GET /api/workflows/{run_id}/events/stream` | Replay workflow events as SSE |
-| `POST /api/workflows/ingest/stage` | Stage a local JSON/Markdown source for review |
+| `POST /api/workflows/ingest/stage` | Stage a relative path in an explicitly configured local corpus root; returns a summary only |
 
 Example request:
 
@@ -195,8 +195,11 @@ Useful local commands:
 
 ```bash
 python scripts/run_research_workflow.py "黄芩的科研证据" H0003668
-python scripts/chunk_corpus.py path/to/your/licensed/source --output data/ingest-staging/chunks.jsonl
+python scripts/chunk_corpus.py path/to/your/licensed/source --output data/ingest-staging/corpus-v1
+python scripts/chunk_corpus.py data/ingest-staging/corpus-v1 --verify
 ```
+
+The staging bundle contains source documents, extracted chunks, a separate restricted partition, and a checksummed manifest. None of these files are published or approved for retrieval. The HTTP staging and approval routes are off unless `ETHNOMED_INGEST_ROOT` is configured for a trusted local environment.
 
 The optional development stack can be managed on Windows with:
 

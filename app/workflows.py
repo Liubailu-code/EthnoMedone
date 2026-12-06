@@ -8,14 +8,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from app import service, tools
 from app.audit import AuditStore
+from app.corpus import VERSION as CORPUS_VERSION, extract
 from app.guards import validate_claims
 
 
@@ -197,44 +197,6 @@ class ResearchReportWorkflow:
         return state
 
 
-def chunk_json_record(record: dict[str, Any], *, source_name: str, source_sha256: str) -> list[dict[str, Any]]:
-    """Semantic field chunking for structured ethnic-medicine records."""
-    fields = ("textual_research", "ethnic_medical_theory", "chemical_and_pharmacology",
-              "toxicology_and_contraindications", "literature_tracing")
-    chunks = []
-    for section in fields:
-        value = record.get(section)
-        if value is None or value == "":
-            continue
-        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-        chunks.append({"id": "chunk:" + _digest({"source": source_sha256, "section": section, "text": text})[:24],
-                       "source_name": source_name, "section_type": section, "text": text,
-                       "safety_class": "clinical_restricted" if section in {"toxicology_and_contraindications"} else "research",
-                       "source_sha256": source_sha256, "review_status": "extracted_unverified"})
-    return chunks
-
-
-def chunk_markdown(text: str, *, source_name: str, source_sha256: str) -> list[dict[str, Any]]:
-    """Heading-aware Markdown chunks with one-based line locators."""
-    lines = text.splitlines()
-    chunks: list[dict[str, Any]] = []
-    start = None
-    heading = "document"
-    for number, line in enumerate(lines + [""], 1):
-        if line.startswith("#") and start is not None:
-            body = "\n".join(lines[start - 1:number - 2]).strip()
-            if body and not re.search(r"目录|编委|CIP|封面", heading + body[:100]):
-                chunks.append({"id": "chunk:" + _digest({"source": source_sha256, "start": start, "end": number - 1})[:24],
-                               "source_name": source_name, "section_type": heading.lstrip("# ") or "document",
-                               "text": body, "locator": f"{source_name}:L{start}-L{number - 1}",
-                               "safety_class": "research", "source_sha256": source_sha256,
-                               "review_status": "extracted_unverified"})
-            heading, start = line, number + 1
-        elif start is None and line.strip():
-            heading, start = "document", number
-    return chunks
-
-
 class IngestionWorkflow:
     """Staging-only ingestion flow; publication is an explicit reviewed step."""
 
@@ -249,7 +211,7 @@ class IngestionWorkflow:
             raise WorkflowError("source file does not exist")
         raw = path.read_bytes()
         digest = hashlib.sha256(raw).hexdigest()
-        operation_key = operation_key or f"ingest:{digest}"
+        operation_key = operation_key or f"ingest:{CORPUS_VERSION}:{_digest([path.name, digest])}"
         existing = self.store.get_run_by_operation(operation_key)
         if existing:
             return _operation_state(existing, self.name)
@@ -262,23 +224,19 @@ class IngestionWorkflow:
         if stored["run_id"] != run_id:
             return _operation_state(stored, self.name)
         try:
-            if path.suffix.lower() == ".json":
-                payload = json.loads(raw.decode("utf-8"))
-                records = payload if isinstance(payload, list) else [payload]
-                state["chunks"] = [chunk for record in records if isinstance(record, dict)
-                                    for chunk in chunk_json_record(record, source_name=path.name, source_sha256=digest)]
-            elif path.suffix.lower() in {".md", ".markdown", ".txt"}:
-                state["chunks"] = chunk_markdown(raw.decode("utf-8", errors="replace"), source_name=path.name, source_sha256=digest)
-            else:
-                raise WorkflowError("unsupported source format; PDF parsing is an optional Docling adapter")
+            pairs = list(extract(raw, path.name))
+            if not pairs:
+                raise ValueError("no supported corpus sections found")
+            state["documents"] = [doc for doc, _ in pairs]
+            state["chunks"] = [chunk for _, chunks in pairs for chunk in chunks]
             state["content_hash"] = _digest(state["chunks"])
             state["status"] = "waiting_review"
             self.store.update_run(run_id, state, status=state["status"],
                                   event=("staged", {"chunk_count": len(state["chunks"]), "content_hash": state["content_hash"]}))
-        except Exception as exc:
+        except (ValueError, RecursionError):
             state["status"] = "failed"
-            state["error"] = str(exc)
-            self.store.update_run(run_id, state, status="failed", event=("staging_failed", {"error": str(exc)}))
+            state["error"] = "invalid_or_empty_corpus"
+            self.store.update_run(run_id, state, status="failed", event=("staging_failed", {"error": state["error"]}))
         return state
 
     def approve(self, run_id: str, *, reviewer: str) -> dict[str, Any]:

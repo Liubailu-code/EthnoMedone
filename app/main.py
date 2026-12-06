@@ -7,13 +7,14 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException, Query, Request, Depends
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app import agent, repository, retrieval, graph, service, entity_resolution, evidence as graph_evidence
 from app.config import ROOT, llm_configured
 from app.audit import AuditStore, AuditUnavailable
 from app.corpus import SOURCE_SUFFIXES
 from app.interactive_agent import InteractiveResearchAgent
+from app import hybrid_retrieval
 from app.workflows import IngestionWorkflow, ResearchReportWorkflow, WorkflowError
 
 
@@ -64,7 +65,8 @@ async def local_headers(request: Request, call_next):
         length = int(request.headers.get("content-length", "0"))
     except ValueError:
         return JSONResponse({"detail": "Invalid content length"}, status_code=400)
-    if length > 16_384:
+    max_body = 131_072 if request.method == "POST" and request.url.path == "/api/retrieve" else 16_384
+    if length > max_body:
         return JSONResponse({"detail": "Request body too large"}, status_code=413)
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -250,9 +252,35 @@ def evidence(evidence_id: str):
 
 
 @app.get("/api/retrieve")
-def retrieve(q: str = Query(min_length=1, max_length=300), limit: int = Query(default=6, ge=1, le=20)):
+def retrieve(q: str = Query(min_length=1, max_length=300), limit: int = Query(default=6, ge=1, le=20),
+             entity_ids: list[hybrid_retrieval.EntityId] = Query(default=[], max_length=8),
+             doc_kinds: list[hybrid_retrieval.DocKind] = Query(default=[], max_length=3),
+             text_release_id: hybrid_retrieval.TextId | None = None, ctx: dict = Depends(read_versions)):
+    if hybrid_retrieval.enabled() and service.backend() == "neo4j":
+        try:
+            args = hybrid_retrieval.RetrievalRequest(query=q, limit=limit, entity_ids=entity_ids,
+                                                    doc_kinds=doc_kinds, text_release_id=text_release_id)
+        except ValidationError as exc:
+            raise HTTPException(422, "Invalid text retrieval arguments") from exc
+        return _retrieve_reviewed(args, ctx)
+    if entity_ids or doc_kinds or text_release_id:
+        raise HTTPException(409, "Graph filters require enabled Neo4j text retrieval")
     if service.backend()=='sqlite-baseline':return {"items": retrieval.search(q, limit), "strategy": "bm25-char-bigram",'backend':'sqlite-baseline'}
     return {'items':[service.METHOD] if any(w in q for w in ('身份','InChIKey','方法','来源')) else [],'strategy':'static-project-method-only','text_retrieval_available':False}
+
+
+def _retrieve_reviewed(args, ctx):
+    try:
+        return hybrid_retrieval.search(args, context=ctx)
+    except hybrid_retrieval.RetrievalUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@app.post("/api/retrieve")
+def retrieve_reviewed(body: hybrid_retrieval.RetrievalRequest, ctx: dict = Depends(read_versions)):
+    if not hybrid_retrieval.enabled() or service.backend() != "neo4j":
+        raise HTTPException(409, "Neo4j text retrieval is not enabled")
+    return _retrieve_reviewed(body, ctx)
 
 
 @app.post("/api/ask")

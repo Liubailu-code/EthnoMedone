@@ -49,17 +49,23 @@ class EmbeddingBundle(BaseModel):
         if len({row.chunk_id for row in self.rows}) != len(self.rows):
             raise ValueError("duplicate embedding chunk ID")
         for row in self.rows:
-            if len(row.vector) != self.dimensions or not all(map(math.isfinite, row.vector)):
-                raise ValueError("embedding dimension mismatch or non-finite values")
-            # Lucene's cosine index operates on float32 coordinates.
-            try:
-                values = [struct.unpack("f", struct.pack("f", value))[0] for value in row.vector]
-            except OverflowError:
-                raise ValueError("embedding value exceeds float32 range") from None
-            norm = math.hypot(*values)
-            if norm == 0 or norm > 3.4028234663852886e38:
-                raise ValueError("embedding must have a positive finite float32 norm")
+            if len(row.vector) != self.dimensions:
+                raise ValueError("embedding dimension mismatch")
+            validate_cosine_vector(row.vector)
         return self
+
+
+def validate_cosine_vector(vector: list[float]) -> None:
+    if not all(map(math.isfinite, vector)):
+        raise ValueError("embedding has non-finite values")
+    # Lucene's cosine index operates on float32 coordinates.
+    try:
+        values = [struct.unpack("f", struct.pack("f", value))[0] for value in vector]
+    except OverflowError:
+        raise ValueError("embedding value exceeds float32 range") from None
+    norm = math.hypot(*values)
+    if norm == 0 or norm > 3.4028234663852886e38:
+        raise ValueError("embedding must have a positive finite float32 norm")
 
 
 def load_embeddings(path: Path) -> EmbeddingBundle:

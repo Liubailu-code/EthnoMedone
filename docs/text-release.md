@@ -58,4 +58,14 @@ Import explicitly generated vectors with `python scripts/index_text_corpus.py im
 }
 ```
 
-Use an explicit provider/model/revision identifier. One import must cover every approved chunk in a release for that model revision; retries are idempotent and changed vectors require a new revision. The shared cosine index supports different dimensions, but any future retrieval caller must filter by both release and model revision. The command does not generate embeddings, transmit text, or enable retrieval. The two optional indexes do not gate core graph readiness. See the Neo4j 5 [full-text](https://neo4j.com/docs/cypher-manual/5/indexes/search-indexes/full-text-indexes/) and [vector](https://neo4j.com/docs/cypher-manual/5/indexes/search-indexes/vector-indexes/) documentation.
+Use an explicit provider/model/revision identifier. One import must cover every approved chunk in a release for that model revision; retries are idempotent and changed vectors require a new revision. The shared cosine index supports different dimensions. The command does not generate embeddings, transmit text, or enable retrieval. The two optional indexes do not gate core graph readiness. See the Neo4j 5 [full-text](https://neo4j.com/docs/cypher-manual/5/indexes/search-indexes/full-text-indexes/) and [vector](https://neo4j.com/docs/cypher-manual/5/indexes/search-indexes/vector-indexes/) documentation.
+
+## Local retrieval
+
+Set `ETHNOMED_TEXT_RETRIEVAL=1` only on a trusted local server with a reviewed, indexed release. The new API is off by default and does not change the offline/LLM question-answering modes.
+
+- `GET /api/retrieve?q=...` uses CJK full-text search. Optional repeated `entity_ids` and `doc_kinds` restrict the approved scope; entity IDs refer to reviewed links, with any-of semantics.
+- `POST /api/retrieve` accepts a JSON object with `query`, `mode` (`lexical`, `vector`, or `hybrid`), optional `entity_ids`, `doc_kinds`, and `limit`. For `vector` or `hybrid`, supply `query_vector` and the same `model_revision` used for the approved release. The server does not call an embedding or reranking provider.
+- Pass the `core_release_id`, `evidence_release_id`, and `identity_release_id` query parameters and `text_release_id` (query parameter for GET, body field for POST) to reproduce the same release selection. Old citations can be read back by their returned ID under `/api/evidence/`.
+
+Hybrid mode merges lexical and vector ranks using RRF. Up to 200 eligible chunks are scored exactly by cosine; larger scopes use bounded ANN overfetch followed by release, model, and scope filtering. `coverage_warnings` reports an exhausted lexical probe or incomplete filtered ANN coverage. Missing or mismatched embeddings fail explicitly. Only reviewed source excerpts are returned, capped at 640 characters each. Link results describe textual mentions, not medicinal efficacy or causal mechanisms.

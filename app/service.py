@@ -107,6 +107,10 @@ def get_evidence(identifier):
     try:
         prefix,encoded=identifier.split(':',1)
         payload=json.loads(base64.urlsafe_b64decode(encoded+'='*(-len(encoded)%4)))
+        if prefix=='x':
+            from app import hybrid_retrieval
+            return (hybrid_retrieval.lookup(hybrid_retrieval.TextPointer.model_validate(payload))
+                    if hybrid_retrieval.enabled() else None)
         if prefix=='g':
             if set(payload)!={'record','release'}:return None
             row=evidence.record(payload['record'],payload['release'])

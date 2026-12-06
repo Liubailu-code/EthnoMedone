@@ -210,6 +210,8 @@ python scripts/chunk_corpus.py data/ingest-staging/pubmed.json --output data/ing
 
 Run one collection process per output path. Re-run the same command to resume a saved PMID list; a successful run does not overwrite an existing output. Collection is rate-limited and local-only. Public access does not grant redistribution rights; see the [NCBI data usage and copyright notices](https://www.ncbi.nlm.nih.gov/home/about/policies/).
 
+Use [the reviewed text release procedure](docs/text-release.md) to validate and publish an explicitly selected subset to a configured Neo4j instance. Publication is an administrator action, not an agent tool, and does not enable text retrieval.
+
 The optional development stack can be managed on Windows with:
 
 ```powershell

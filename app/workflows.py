@@ -1,9 +1,7 @@
 """Recoverable, approval-aware research workflows.
 
-The implementation is intentionally runnable without LangGraph/PostgreSQL.  If
-those optional services are installed, their adapters can use the same state
-and event contracts.  Every side effect is keyed by ``operation_key`` and all
-human approvals are bound to a content hash and release id.
+The current deterministic runner can persist report checkpoints in SQLite or
+PostgreSQL. It is not yet a LangGraph worker.
 """
 
 from __future__ import annotations
@@ -25,6 +23,12 @@ class WorkflowError(RuntimeError):
     pass
 
 
+def _operation_state(stored: dict[str, Any], workflow: str) -> dict[str, Any]:
+    if stored["workflow"] != workflow:
+        raise WorkflowError("operation key belongs to a different workflow")
+    return stored["state"]
+
+
 def _digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
@@ -35,7 +39,7 @@ class ResearchReportWorkflow:
     name = "research_report"
 
     def __init__(self, store: AuditStore | None = None, *, max_subjects: int = 5, max_tool_calls: int = 16):
-        self.store = store or AuditStore()
+        self.store = store or AuditStore.from_env()
         self.max_subjects = max(2, max_subjects)
         self.max_tool_calls = max(1, max_tool_calls)
 
@@ -47,42 +51,34 @@ class ResearchReportWorkflow:
         if len(subjects) > self.max_subjects:
             raise WorkflowError("too many subjects")
         operation_key = operation_key or "report:" + _digest({"question": question.strip(), "subjects": subjects})
-        existing = self._existing(operation_key)
+        existing = self.store.get_run_by_operation(operation_key)
         if existing:
-            return existing
+            return _operation_state(existing, self.name)
         run_id = uuid.uuid4().hex
+        context = service.context()
         state = {
             "run_id": run_id, "workflow": self.name, "question": question.strip(), "subjects": subjects,
-            "status": "planning", "release_id": release_id or service.context().core_release_id if service.context() else "offline",
+            "status": "planning", "release_id": release_id or (context.core_release_id if context else "offline"),
             "tool_calls": 0, "trace": [], "candidates": [], "evidence": [], "report": None,
             "created_at": time.time(),
         }
-        self.store.create_run(run_id=run_id, operation_key=operation_key, workflow=self.name,
-                              state=state, release_id=state["release_id"], content_hash=_digest(state))
-        self._event(run_id, "workflow_started", {"status": state["status"], "workflow": self.name})
-        return state
-
-    def _existing(self, operation_key: str) -> dict[str, Any] | None:
-        # AuditStore intentionally exposes operation-key lookup through the
-        # database only internally, so use a small query-safe helper here.
-        import sqlite3
-        with sqlite3.connect(self.store.path) as db:
-            row = db.execute("SELECT run_id FROM workflow_runs WHERE operation_key=?", (operation_key,)).fetchone()
-        return self.get(row[0]) if row else None
+        stored = self.store.create_run(
+            run_id=run_id, operation_key=operation_key, workflow=self.name,
+            state=state, release_id=state["release_id"], content_hash=_digest(state),
+            event=("workflow_started", {"status": state["status"], "workflow": self.name}),
+        )
+        return _operation_state(stored, self.name)
 
     def get(self, run_id: str) -> dict[str, Any] | None:
         row = self.store.get_run(run_id)
-        return row["state"] if row else None
-
-    def _event(self, run_id: str, kind: str, payload: dict[str, Any]) -> None:
-        self.store.append_event(run_id, kind, payload)
+        return row["state"] if row and row["workflow"] == self.name else None
 
     def _save(self, state: dict[str, Any], status: str | None = None) -> dict[str, Any]:
         if status:
             state["status"] = status
         state["updated_at"] = time.time()
-        self.store.update_run(state["run_id"], state, status=state["status"])
-        self._event(state["run_id"], "state_changed", {"status": state["status"]})
+        self.store.update_run(state["run_id"], state, status=state["status"],
+                              event=("state_changed", {"status": state["status"]}))
         return state
 
     def _call(self, state: dict[str, Any], name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -254,15 +250,17 @@ class IngestionWorkflow:
         raw = path.read_bytes()
         digest = hashlib.sha256(raw).hexdigest()
         operation_key = operation_key or f"ingest:{digest}"
-        existing = self._existing(operation_key)
+        existing = self.store.get_run_by_operation(operation_key)
         if existing:
-            return existing
+            return _operation_state(existing, self.name)
         run_id = uuid.uuid4().hex
         state = {"run_id": run_id, "workflow": self.name, "status": "staging", "operation_key": operation_key,
                  "source_name": path.name, "source_sha256": digest, "chunks": [], "release_id": "staging",
                  "created_at": time.time()}
-        self.store.create_run(run_id=run_id, operation_key=operation_key, workflow=self.name, state=state,
-                              release_id="staging", content_hash=digest)
+        stored = self.store.create_run(run_id=run_id, operation_key=operation_key, workflow=self.name, state=state,
+                                       release_id="staging", content_hash=digest)
+        if stored["run_id"] != run_id:
+            return _operation_state(stored, self.name)
         try:
             if path.suffix.lower() == ".json":
                 payload = json.loads(raw.decode("utf-8"))
@@ -275,27 +273,17 @@ class IngestionWorkflow:
                 raise WorkflowError("unsupported source format; PDF parsing is an optional Docling adapter")
             state["content_hash"] = _digest(state["chunks"])
             state["status"] = "waiting_review"
-            self.store.update_run(run_id, state, status=state["status"])
-            self.store.append_event(run_id, "staged", {"chunk_count": len(state["chunks"]), "content_hash": state["content_hash"]})
+            self.store.update_run(run_id, state, status=state["status"],
+                                  event=("staged", {"chunk_count": len(state["chunks"]), "content_hash": state["content_hash"]}))
         except Exception as exc:
             state["status"] = "failed"
             state["error"] = str(exc)
-            self.store.update_run(run_id, state, status="failed")
-            self.store.append_event(run_id, "staging_failed", {"error": str(exc)})
+            self.store.update_run(run_id, state, status="failed", event=("staging_failed", {"error": str(exc)}))
         return state
-
-    def _existing(self, operation_key: str) -> dict[str, Any] | None:
-        import sqlite3
-        with sqlite3.connect(self.store.path) as db:
-            row = db.execute("SELECT run_id FROM workflow_runs WHERE operation_key=?", (operation_key,)).fetchone()
-        if not row:
-            return None
-        stored = self.store.get_run(row[0])
-        return stored["state"] if stored else None
 
     def approve(self, run_id: str, *, reviewer: str) -> dict[str, Any]:
         stored = self.store.get_run(run_id)
-        if not stored:
+        if not stored or stored["workflow"] != self.name:
             raise WorkflowError("unknown ingestion run")
         state = stored["state"]
         if state.get("status") != "waiting_review":
@@ -310,7 +298,7 @@ class IngestionWorkflow:
 
     def reject(self, run_id: str, *, reviewer: str, reason: str) -> dict[str, Any]:
         stored = self.store.get_run(run_id)
-        if not stored:
+        if not stored or stored["workflow"] != self.name:
             raise WorkflowError("unknown ingestion run")
         state = stored["state"]
         state.update(status="rejected", rejection_reason=reason[:500])

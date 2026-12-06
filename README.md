@@ -145,6 +145,10 @@ state = workflow.advance(state["run_id"], clarification=state["subjects"])
 
 Workflow states are explicit: `waiting_input`, `waiting_scope_review`, `waiting_final_review`, `completed`, `rejected`, and `failed`. Approval records are bound to the release id and content hash so an edited draft cannot reuse an old approval.
 
+### Optional PostgreSQL Report Storage
+
+By default, reports use the local SQLite audit file, independent of the Neo4j graph backend. To store report checkpoints, approvals, tool audit, and replayable events in PostgreSQL, install `python -m pip install -e ".[postgres]"` and set `ETHNOMED_AUDIT_DATABASE_URL` in the app or CLI process environment. Use a dedicated, access-controlled database; checkpoints include questions and evidence snippets. The application initializes its audit schema on first use and does not fall back to a local report file when PostgreSQL is unavailable. Existing SQLite reports are not copied automatically, and ingestion staging remains local.
+
 ## Optional Model and MCP Integrations
 
 The base installation is offline-first. To enable the optional integrations:

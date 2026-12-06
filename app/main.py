@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app import agent, repository, retrieval, graph, service, entity_resolution, evidence as graph_evidence
 from app.config import ROOT, llm_configured
-from app.audit import AuditStore
+from app.audit import AuditStore, AuditUnavailable
 from app.interactive_agent import InteractiveResearchAgent
 from app.workflows import IngestionWorkflow, ResearchReportWorkflow, WorkflowError
 
@@ -40,9 +40,9 @@ class ApprovalRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=500)
 
 
-audit_store = AuditStore()
+audit_store = AuditStore.from_env()
 report_workflow = ResearchReportWorkflow(audit_store)
-ingestion_workflow = IngestionWorkflow(audit_store)
+ingestion_workflow = IngestionWorkflow(audit_store if audit_store.backend == "sqlite" else None)
 
 
 @asynccontextmanager
@@ -79,6 +79,11 @@ async def missing_snapshot(request, exc):
 @app.exception_handler(graph.GraphUnavailable)
 async def graph_unavailable(request, exc):
     return JSONResponse({"detail":str(exc),"ready":False,"status":"unavailable","backend":"neo4j"},status_code=503)
+
+
+@app.exception_handler(AuditUnavailable)
+async def audit_unavailable(request, exc):
+    return JSONResponse({"detail": str(exc)}, status_code=503)
 
 
 from app.read_context import InvalidContext
@@ -303,16 +308,23 @@ def approve_report_final(run_id: str, body: ApprovalRequest):
 
 @app.get("/api/workflows/{run_id}/events")
 def workflow_events(run_id: str, after: int = Query(default=0, ge=0), limit: int = Query(default=200, ge=1, le=1000)):
-    if not audit_store.get_run(run_id):
-        raise HTTPException(404, "未找到工作流记录")
-    return {"events": audit_store.replay_events(run_id, after=after, limit=limit)}
+    return {"events": _event_store(run_id).replay_events(run_id, after=after, limit=limit)}
+
+
+def _event_store(run_id: str) -> AuditStore:
+    if audit_store.get_run(run_id):
+        return audit_store
+    local_store = ingestion_workflow.store
+    if local_store is not audit_store:
+        row = local_store.get_run(run_id)
+        if row and row["workflow"] == ingestion_workflow.name:
+            return local_store
+    raise HTTPException(404, "未找到工作流记录")
 
 
 @app.get("/api/workflows/{run_id}/events/stream")
 def workflow_event_stream(run_id: str, after: int = Query(default=0, ge=0)):
-    if not audit_store.get_run(run_id):
-        raise HTTPException(404, "未找到工作流记录")
-    events = audit_store.replay_events(run_id, after=after)
+    events = _event_store(run_id).replay_events(run_id, after=after)
 
     def stream():
         for event in events:

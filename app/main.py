@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, Query, Request, Depends
+from fastapi import FastAPI, HTTPException, Header, Query, Request, Depends
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -312,8 +312,13 @@ def research(body: ResearchRequest):
 @app.post("/api/workflows/reports")
 def start_report(body: ResearchWorkflowRequest):
     try:
-        state = report_workflow.start(body.question, subjects=body.subjects, operation_key=body.operation_key)
-        return report_workflow.advance(state["run_id"]) if state["status"] == "planning" else state
+        engine = os.getenv("ETHNOMED_REPORT_ENGINE", "deterministic")
+        if engine not in {"deterministic", "langgraph"}:
+            raise AuditUnavailable("Invalid ETHNOMED_REPORT_ENGINE configuration")
+        state = report_workflow.start(body.question, subjects=body.subjects, operation_key=body.operation_key, engine=engine)
+        if state["status"] == "planning" and report_workflow.report_engine(state) == "deterministic":
+            return report_workflow.advance(state["run_id"])
+        return state
     except WorkflowConflict as exc:
         raise HTTPException(409, str(exc)) from exc
     except WorkflowError as exc:
@@ -331,7 +336,7 @@ def report_status(run_id: str):
 @app.post("/api/workflows/reports/{run_id}/resume")
 def resume_report(run_id: str, body: WorkflowResumeRequest):
     try:
-        return report_workflow.resume(run_id, clarification=body.clarification or None)
+        return report_workflow.request_resume(run_id, clarification=body.clarification or None)
     except WorkflowConflict as exc:
         raise HTTPException(409, str(exc)) from exc
     except WorkflowError as exc:
@@ -375,8 +380,9 @@ def _event_store(run_id: str) -> AuditStore:
 
 
 @app.get("/api/workflows/{run_id}/events/stream")
-def workflow_event_stream(run_id: str, after: int = Query(default=0, ge=0)):
-    events = _event_store(run_id).replay_events(run_id, after=after)
+def workflow_event_stream(run_id: str, after: int = Query(default=0, ge=0, le=2**63 - 1),
+                          last_event_id: int | None = Header(default=None, ge=0, le=2**63 - 1)):
+    events = _event_store(run_id).replay_events(run_id, after=max(after, last_event_id or 0))
 
     def stream():
         for event in events:

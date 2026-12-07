@@ -56,5 +56,5 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
-      - run: pip install -r requirements-lock.txt ".[postgres]"
+      - run: pip install -r requirements-lock.txt ".[worker]"
       - run: python -m pytest -q tests/test_audit.py

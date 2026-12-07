@@ -149,6 +149,12 @@ Before its first graph query the report saves the core, evidence, and identity r
 
 By default, reports use the local SQLite audit file, independent of the Neo4j graph backend. To store report checkpoints, approvals, tool audit, and replayable events in PostgreSQL, install `python -m pip install -e ".[postgres]"` and set `ETHNOMED_AUDIT_DATABASE_URL` in the app or CLI process environment. Use a dedicated, access-controlled database; checkpoints include questions and evidence snippets. The application initializes its audit schema on first use and does not fall back to a local report file when PostgreSQL is unavailable. Existing SQLite reports are not copied automatically, and ingestion staging remains local.
 
+### Optional LangGraph Report Worker
+
+Install `python -m pip install -e ".[worker]"`. Set `ETHNOMED_REPORT_ENGINE=langgraph` in the API process to queue new reports for a worker. Start `python scripts/run_report_worker.py` separately with the same `ETHNOMED_AUDIT_DATABASE_URL`, graph backend and graph connection settings. `--once` processes one sweep and exits. New worker-managed reports require PostgreSQL; existing reports keep their original engine. Status and approvals remain on the same local API. Do not expose these endpoints to untrusted users; they do not authenticate reviewers.
+
+The worker pauses for clarification, scope approval, and final approval. Use `/resume` to submit clarification when requested; the worker automatically picks up a queued clarification or a recorded approval. `/events/stream` replays committed events using `Last-Event-ID` or `after`, up to 200 per request; it is not a live subscription. LangGraph stores the execution position with [PostgresSaver](https://docs.langchain.com/oss/python/langgraph/add-memory#use-in-production); the application ledger remains the authority for evidence and decisions. Interrupted read-only graph calls may be repeated, but committed transitions and audit records are not duplicated.
+
 ## Optional Model and MCP Integrations
 
 The base installation is offline-first. To enable the optional integrations:

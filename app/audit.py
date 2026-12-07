@@ -43,7 +43,13 @@ _INITIAL_SCHEMA = (
         PRIMARY KEY (run_id, gate)
     )""",
 )
-_POSTGRES_MIGRATIONS = (_INITIAL_SCHEMA,)
+REPORT_RUNNABLE_STATUSES = ("planning", "clarification_pending", "gathering", "approved_scope", "approved_final")
+_WORKER_STATUSES = ",".join(f"'{status}'" for status in REPORT_RUNNABLE_STATUSES)
+_WORKER_FILTER = ("workflow='research_report' AND (state_json::jsonb->>'report_engine')='langgraph' "
+                  f"AND status IN ({_WORKER_STATUSES})")
+_POSTGRES_MIGRATIONS = (_INITIAL_SCHEMA, (
+    f"CREATE INDEX IF NOT EXISTS workflow_report_runnable ON workflow_runs (run_id) WHERE {_WORKER_FILTER}",
+))
 
 
 class AuditUnavailable(RuntimeError):
@@ -161,6 +167,30 @@ class AuditStore:
     def get_run_by_operation(self, operation_key: str) -> dict[str, Any] | None:
         with self._transaction() as db:
             return self._decode_run(self._execute(db, "SELECT * FROM workflow_runs WHERE operation_key=?", (operation_key,)).fetchone())
+
+    def require_postgres(self) -> str:
+        if self._database_url is None:
+            raise AuditUnavailable("LangGraph reports require PostgreSQL audit storage")
+        return self._database_url
+
+    def runnable_reports(self, *, after: str = "", limit: int = 32) -> list[str]:
+        self.require_postgres()
+        with self._transaction() as db:
+            rows = self._execute(db, f"SELECT run_id FROM workflow_runs WHERE {_WORKER_FILTER} "
+                                 "AND run_id>? ORDER BY run_id LIMIT ?", (after, limit)).fetchall()
+        return [row["run_id"] for row in rows]
+
+    @contextmanager
+    def report_worker_lock(self, run_id: str | None = None):
+        self.require_postgres()
+        with self._transaction() as db:
+            if run_id is None:
+                db.execute("SELECT pg_advisory_xact_lock(482906321722)")
+                yield True
+            else:
+                acquired = self._execute(db, "SELECT pg_try_advisory_xact_lock(hashtextextended(?, 12643)) AS acquired",
+                                         (run_id,)).fetchone()["acquired"]
+                yield acquired
 
     def update_run(self, run_id: str, state: dict[str, Any], *, status: str | None = None,
                    event: tuple[str, dict[str, Any]] | None = None) -> None:

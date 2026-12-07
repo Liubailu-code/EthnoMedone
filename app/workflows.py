@@ -1,8 +1,4 @@
-"""Recoverable, approval-aware research workflows.
-
-The current deterministic runner can persist report checkpoints in SQLite or
-PostgreSQL. It is not yet a LangGraph worker.
-"""
+"""Approval-aware research workflow transitions shared by both report engines."""
 
 from __future__ import annotations
 
@@ -15,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from app import service, tools
-from app.audit import AuditConflict, AuditStore
+from app.audit import REPORT_RUNNABLE_STATUSES, AuditConflict, AuditStore
 from app.corpus import VERSION as CORPUS_VERSION, extract
 from app.guards import inspect_input, validate_claims
 
@@ -43,21 +39,28 @@ class ResearchReportWorkflow:
 
     name = "research_report"
     checkpoint_version = 2
+    runnable = frozenset(REPORT_RUNNABLE_STATUSES)
+    waiting = frozenset({"waiting_input", "waiting_scope_review", "waiting_final_review"})
 
-    def __init__(self, store: AuditStore | None = None, *, max_subjects: int = 5, max_tool_calls: int = 16):
+    def __init__(self, store: AuditStore | None = None, *, max_subjects: int = 5, max_tool_calls: int = 16,
+                 engine: str = "deterministic"):
         self.store = store or AuditStore.from_env()
         self.max_subjects = max(2, max_subjects)
         self.max_tool_calls = max(1, max_tool_calls)
+        self.engine = engine
 
     def start(self, question: str, *, subjects: list[str] | None = None,
-              operation_key: str | None = None, release_id: str | None = None) -> dict[str, Any]:
+              operation_key: str | None = None, release_id: str | None = None,
+              engine: str = "deterministic") -> dict[str, Any]:
         if not isinstance(question, str) or not question.strip():
             raise WorkflowError("question is required")
         if not inspect_input(question).allowed:
             raise WorkflowError("question is outside the research report scope")
-        subjects = [str(item).strip() for item in (subjects or []) if str(item).strip()]
-        if len(subjects) > self.max_subjects:
-            raise WorkflowError("too many subjects")
+        subjects = self._subjects(subjects or [])
+        if engine not in {"deterministic", "langgraph"}:
+            raise WorkflowError("Unknown report engine")
+        if engine == "langgraph":
+            self.store.require_postgres()
         operation_key = operation_key or "report:" + _digest({"question": question.strip(), "subjects": subjects})
         existing = self.store.get_run_by_operation(operation_key)
         if existing:
@@ -70,6 +73,7 @@ class ResearchReportWorkflow:
             "run_id": run_id, "workflow": self.name, "question": question.strip(), "subjects": subjects,
             "status": "planning", "release_id": release_id or (context.core_release_id if context else "offline"),
             "checkpoint_version": self.checkpoint_version, "data_backend": service.backend(),
+            "report_engine": engine,
             "read_context": context.dict() if context else None,
             "tool_calls": 0, "trace": [], "candidates": [], "evidence": [], "report": None,
             "created_at": time.time(),
@@ -88,6 +92,32 @@ class ResearchReportWorkflow:
     def _active_state(self, state):
         if state.get("checkpoint_version") != self.checkpoint_version:
             raise WorkflowConflict("Historical report is read-only; start a new run with a new operation key")
+
+    def _subjects(self, values: list[str]) -> list[str]:
+        subjects = [item.strip() for item in values if item.strip()]
+        if len(subjects) > self.max_subjects or any(len(item) > 300 for item in subjects):
+            raise WorkflowError("invalid report subjects")
+        return subjects
+
+    @staticmethod
+    def report_engine(state) -> str:
+        return state.get("report_engine", "deterministic")
+
+    def request_resume(self, run_id: str, *, clarification: list[str] | None = None) -> dict[str, Any]:
+        before = self.get(run_id)
+        if before is None:
+            raise WorkflowError("unknown run")
+        if self.report_engine(before) == "deterministic":
+            return self.resume(run_id, clarification=clarification)
+        if not clarification:
+            return before
+        if before["status"] != "waiting_input":
+            raise WorkflowConflict("Report is not waiting for clarification")
+        self._active_state(before)
+        subjects = self._subjects(clarification)
+        if not subjects:
+            raise WorkflowError("report clarification cannot be empty")
+        return self._save(before, {**before, "clarification": subjects}, "clarification_pending")
 
     def _save(self, before, state, status, **kwargs) -> dict[str, Any]:
         state["status"] = status
@@ -119,6 +149,8 @@ class ResearchReportWorkflow:
         if status in {"completed", "failed", "rejected", "waiting_scope_review", "waiting_final_review"}:
             return state
         self._active_state(state)
+        if self.report_engine(state) != self.engine:
+            raise WorkflowConflict("Report must be advanced by its configured engine")
         before = deepcopy(state)
         if status == "approved_scope":
             return self._generate(before, state, self._checked_approval(state, "scope"))
@@ -126,13 +158,13 @@ class ResearchReportWorkflow:
             return self._save(before, state, "completed", required_approval=self._checked_approval(state, "final"))
         if state["data_backend"] != service.backend():
             raise WorkflowConflict("Report backend changed; resume on the original backend")
-        if status in {"planning", "waiting_input"}:
+        if status in {"planning", "waiting_input", "clarification_pending"}:
             if status == "waiting_input" and not clarification:
                 return state
+            if status == "clarification_pending":
+                clarification = state.pop("clarification")
             if clarification:
-                state["subjects"] = [item.strip() for item in clarification if item.strip()]
-            if len(state["subjects"]) > self.max_subjects or any(len(item) > 300 for item in state["subjects"]):
-                raise WorkflowError("invalid report subjects")
+                state["subjects"] = self._subjects(clarification)
             if not state["subjects"]:
                 return self._save(before, state, "waiting_input") if status == "planning" else before
             if state["read_context"] is None and state["data_backend"] == "neo4j":

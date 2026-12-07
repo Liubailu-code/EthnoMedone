@@ -2,6 +2,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from threading import Barrier
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 from uuid import uuid4
 
 import pytest
@@ -29,7 +30,10 @@ def store_factory(request, tmp_path, monkeypatch):
     with psycopg.connect(url, autocommit=True) as db:
         db.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
         try:
-            scoped_dsn = psycopg.conninfo.make_conninfo(url, options=f"-c search_path={schema}")
+            parsed = urlsplit(url)
+            options = dict(parse_qsl(parsed.query, keep_blank_values=True))
+            options["options"] = f"{options.get('options', '')} -c search_path={schema}".strip()
+            scoped_dsn = parsed._replace(query=urlencode(options, quote_via=quote)).geturl()
             monkeypatch.setenv("ETHNOMED_AUDIT_DB", str(db_path))
             yield lambda: AuditStore(database_url=scoped_dsn)
             assert not db_path.exists()
@@ -257,6 +261,126 @@ def test_historical_report_can_be_read_but_not_reapproved(tmp_path):
     assert workflow.get("old-report") == state
     with pytest.raises(WorkflowConflict, match="read-only"):
         workflow.approve_scope("old-report", reviewer="reviewer", content_hash="0" * 64)
+
+
+def test_report_worker_does_not_fall_back_to_sqlite(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    from app import main
+
+    store = AuditStore(tmp_path / "audit.sqlite")
+    monkeypatch.setattr(main, "report_workflow", ResearchReportWorkflow(store))
+    monkeypatch.setenv("ETHNOMED_REPORT_ENGINE", "langgraph")
+    result = TestClient(main.app).post("/api/workflows/reports", json={
+        "question": "Research evidence", "operation_key": "no-fallback",
+    })
+    assert result.status_code == 503
+    assert store.get_run_by_operation("no-fallback") is None
+
+
+def test_langgraph_worker_recovers_and_respects_human_gates(store_factory, report_tools, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+    from app.report_worker import open_worker
+
+    store = store_factory()
+    if store.backend != "postgresql":
+        pytest.skip("LangGraph worker requires PostgreSQL")
+    pytest.importorskip("langgraph.checkpoint.postgres")
+    workflow = ResearchReportWorkflow(store)
+    monkeypatch.setattr(main, "audit_store", store)
+    monkeypatch.setattr(main, "report_workflow", workflow)
+    monkeypatch.setenv("ETHNOMED_REPORT_ENGINE", "langgraph")
+    client = TestClient(main.app)
+    workflow.start("Other research", operation_key="deterministic")
+    result = client.post("/api/workflows/reports", json={
+        "question": "Research evidence", "subjects": ["ambiguous"], "operation_key": "worker-test",
+    }).json()
+    run_id = result["run_id"]
+    url = f"/api/workflows/reports/{run_id}"
+    config = {"configurable": {"thread_id": f"research-report:{run_id}"}}
+    assert result["status"] == "planning" and not report_tools["requests"]
+    with open_worker(store_factory()) as worker:
+        assert list(worker.pending()) == [run_id]
+        with store.report_worker_lock(run_id) as acquired:
+            assert acquired and not worker.run(run_id)
+        assert worker.run(run_id)
+        assert not list(worker.pending())
+        state = worker.graph.get_state(config)
+        assert state.values == {"run_id": run_id, "status": "waiting_input"}
+        assert state.tasks[0].interrupts[0].value == {"status": "waiting_input"}
+
+    assert client.post(f"{url}/resume", json={"clarification": ["HA", "HB"]}).json()["status"] == "clarification_pending"
+    assert client.post(f"{url}/resume", json={"clarification": ["HB"]}).status_code == 409
+    with open_worker(store_factory()) as worker:
+        advance = worker.workflow.advance
+
+        def crash_after_commit(*args):
+            state = advance(*args)
+            if state["status"] == "waiting_scope_review":
+                raise RuntimeError("injected loss after ledger commit")
+            return state
+
+        monkeypatch.setattr(worker.workflow, "advance", crash_after_commit)
+        with pytest.raises(RuntimeError, match="injected loss"):
+            worker.run(run_id)
+
+    scope = workflow.get(run_id)
+    assert scope["status"] == "waiting_scope_review" and scope["tool_calls"] == 7
+    assert client.post(f"{url}/scope-approval", json={"reviewer": "scope", "content_hash": scope["scope_hash"]}).status_code == 200
+    cursor = store.replay_events(run_id)[-1]["sequence"]
+    with open_worker(store_factory()) as worker:
+        assert worker.run(run_id)
+        assert not worker.run(run_id)
+        assert worker.graph.get_state(config).tasks[0].interrupts[0].value == {"status": "waiting_final_review"}
+    draft = workflow.get(run_id)
+    assert draft["tool_calls"] == 7 and len(draft["report"]["citation_ids"]) == 2
+    assert client.post(f"{url}/final-approval", json={"reviewer": "final", "content_hash": draft["report_hash"]}).status_code == 200
+    with open_worker(store_factory()) as worker:
+        assert worker.run(run_id) and not worker.graph.get_state(config).next
+    assert workflow.get(run_id)["status"] == "completed"
+    events = store.replay_events(run_id, after=cursor)
+    assert [event["payload"]["status"] for event in events] == ["waiting_final_review", "approved_final", "completed"]
+    replay = client.get(f"/api/workflows/{run_id}/events/stream", headers={"Last-Event-ID": str(cursor)})
+    assert [line for line in replay.text.splitlines() if line.startswith("id: ")] == [
+        f"id: {event['sequence']}" for event in events
+    ]
+    with store._transaction() as db:
+        assert store._execute(db, "SELECT count(*) AS count FROM tool_audit WHERE run_id=?", (run_id,)).fetchone()["count"] == 7
+
+
+def test_worker_cli_resumes_across_processes(store_factory, monkeypatch, tmp_path):
+    import subprocess
+    import sys
+
+    from app.config import ROOT
+
+    store = store_factory()
+    if store.backend != "postgresql":
+        pytest.skip("LangGraph worker requires PostgreSQL")
+    pytest.importorskip("langgraph.checkpoint.postgres")
+    monkeypatch.setenv("ETHNOMED_BACKEND", "sqlite-baseline")
+    monkeypatch.setenv("ETHNOMED_AUDIT_DATABASE_URL", store.require_postgres())
+    snapshot = tmp_path / "synthetic.sqlite"
+    monkeypatch.setenv("ETHNOMED_DB", str(snapshot))
+
+    def run_script(name, *args):
+        run = subprocess.run([sys.executable, str(ROOT / "scripts" / name), *args], cwd=ROOT,
+                             capture_output=True, timeout=30)
+        assert run.returncode == 0, run.stderr.decode("utf-8", errors="replace")
+
+    run_script("create_demo.py", "--output", str(snapshot))
+    workflow = ResearchReportWorkflow(store)
+    run_id = workflow.start("Research evidence", subjects=["H0003668", "H0001115"], engine="langgraph")["run_id"]
+    run_script("run_report_worker.py", "--once")
+    scope = workflow.get(run_id)
+    assert scope["status"] == "waiting_scope_review"
+    workflow.approve_scope(run_id, reviewer="scope", content_hash=scope["scope_hash"])
+    run_script("run_report_worker.py", "--once")
+    draft = workflow.get(run_id)
+    assert draft["status"] == "waiting_final_review" and len(draft["report"]["citation_ids"]) == 2
+    workflow.approve_final(run_id, reviewer="final", content_hash=draft["report_hash"])
+    run_script("run_report_worker.py", "--once")
+    assert workflow.get(run_id)["status"] == "completed"
 
 
 @pytest.mark.skipif(os.getenv("ETHNOMED_GRAPH_TESTS") != "1", reason="Requires isolated synthetic Neo4j")

@@ -39,6 +39,7 @@ def test_local_api_is_opt_in_and_guard_runs_before_database(monkeypatch):
     client = TestClient(app)
     assert client.post("/api/retrieve", json={"query": "research"}).status_code == 409
     assert client.get("/api/retrieve", params={"q": "research", "entity_ids": "H0000001"}).status_code == 409
+    assert client.get("/api/retrieve", params={"q": "research", "include_graph_context": True}).status_code == 409
     monkeypatch.setenv("ETHNOMED_TEXT_RETRIEVAL", "1")
     assert client.get("/api/retrieve", params={"q": "research", "entity_ids": "invalid"}).status_code == 422
     assert client.post("/api/retrieve", json={"query": "推荐剂量"}).json()["status"] == "refused"
@@ -64,6 +65,7 @@ def test_live_hybrid_scope_dense_modes_and_historical_citation(tmp_path, monkeyp
     first, second = chunks
     approved = [{"chunk_id": row["id"], "content_hash": row["content_hash"], "entity_ids": [f"H000000{i}"],
                  "use_basis": "synthetic fixture"} for i, row in enumerate(chunks, start=1)]
+    approved[1]["entity_ids"].append("C0000001")
     review = {"bundle_id": manifest["bundle_id"], "core_release_id": core, "reviewer": uuid4().hex}
     with graph.session() as handle:
         previous = handle.execute_read(lambda tx: resolve_text(tx, core))
@@ -80,6 +82,30 @@ def test_live_hybrid_scope_dense_modes_and_historical_citation(tmp_path, monkeyp
     lexical = client.get("/api/retrieve", params=filters)
     assert lexical.status_code == 200, lexical.text
     assert [item["chunk_id"] for item in lexical.json()["items"]] == [first["id"]]
+    assert "graph_context" not in lexical.json()
+    expanded = client.get("/api/retrieve", params={**filters, "include_graph_context": True})
+    assert expanded.status_code == 200, expanded.text
+    context = expanded.json()["graph_context"]
+    assert expanded.json()["items"] == lexical.json()["items"]
+    assert context["evidence_release_id"] == v2["evidence_release_id"]
+    assert context["seed_entity_ids"] == ["H0000001"] and len(context["relations"]) == 2
+    for edge in context["relations"]:
+        assert edge["subject_id"] == "H0000001" and edge["predicate"] == "CONTAINS"
+        assert edge["matched_entity_ids"] == ["H0000001"] and edge["text_chunk_ids"] == [first["id"]]
+        citation_read = client.get("/api/evidence/" + edge["evidence_id"]).json()
+        assert citation_read["source_version"] == v2["evidence_release_id"]
+        assert citation_read["record"]["id"] == edge["source_record_id"]
+    empty = client.get("/api/retrieve", params={**filters, "include_graph_context": True, "entity_ids": "H9999999"})
+    assert empty.json()["graph_context"]["status"] == "no_seeds"
+    filtered = client.get("/api/retrieve", params={**filters, "include_graph_context": True, "entity_ids": "H0000002"})
+    assert filtered.json()["graph_context"]["seed_entity_ids"] == ["H0000002"]
+    assert all(edge["subject_id"] == "H0000002" for edge in filtered.json()["graph_context"]["relations"])
+    compound = client.get("/api/retrieve", params={**filters, "include_graph_context": True, "entity_ids": "C0000001"})
+    compound_context = compound.json()["graph_context"]
+    assert compound_context["seed_entity_ids"] == ["C0000001"]
+    ct = next(edge for edge in compound_context["relations"] if edge["predicate"] == "HAS_TARGET_ASSOCIATION")
+    assert (ct["subject_id"], ct["object_id"]) == ("C0000001", "T0000001")
+    assert client.get("/api/evidence/" + ct["evidence_id"]).json()["observation"]["activity_relation"] == "<"
     assert client.get("/api/retrieve", params={**filters, "doc_kinds": "pubmed_abstract"}).json()["items"] == []
     assert client.get("/api/retrieve", params={**filters, "entity_ids": "H9999999"}).json()["items"] == []
     assert client.get("/api/retrieve", params={**v1, "q": "青石", "text_release_id": release}).status_code == 409
@@ -111,8 +137,11 @@ def test_live_hybrid_scope_dense_modes_and_historical_citation(tmp_path, monkeyp
     monkeypatch.delenv("ETHNOMED_RERANK_ENABLED", raising=False)
     assert client.post("/api/retrieve", params=v2, json={**body, "rerank": True}).status_code == 503
     monkeypatch.setattr(hybrid, "configured_reranker", lambda: reranker)
-    reranked = client.post("/api/retrieve", params=v2, json={**body, "entity_ids": [], "rerank": True}).json()
+    reranked = client.post("/api/retrieve", params=v2, json={
+        **body, "entity_ids": [], "rerank": True, "include_graph_context": True,
+    }).json()
     assert reranked["strategy"] == "graph-rrf-rerank" and reranked["items"] == [citation]
+    assert reranked["graph_context"]["seed_entity_ids"] == ["H0000001"]
     assert reranked["rerank"]["estimated_cost_usd"] == pytest.approx(0.01)
 
     plan = Plan.model_validate({**v2, "dataset_id": "two-chunk-smoke", "dataset_kind": "synthetic-smoke",

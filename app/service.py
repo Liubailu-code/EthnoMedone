@@ -86,13 +86,10 @@ def graph_tool(name,args,limit):
         relations=[relation_id('herb_compound',{'herb_id':hid,'compound_id':r['id']}) for r in result['items'] for hid in (args['first_id'],args['second_id'])]
     # At most 20 tool rows and two relations per row; one representative per relation.
     if relations:
-        # Fetch one representative per displayed edge in one bounded transaction.
-        statement="UNWIND $ids AS rid CALL (rid) { "+evidence.RELATION_QUERY.replace('$relation_id','rid')+" } RETURN assertion,record,source_release,observation,subject_id,subject_name,object_id,object_name"
         with graph.session() as handle:
             from neo4j import unit_of_work
-            params=dict(ids=list(dict.fromkeys(relations)),release_id=result['read_context']['evidence_release_id'],
-                core_release_id=result['release_id'],after='',limit=1)
-            rows=handle.execute_read(unit_of_work(timeout=10)(lambda tx:[r.data() for r in tx.run(statement,params)]))
+            rows=handle.execute_read(unit_of_work(timeout=10)(evidence.representative_records), relations,
+                core_release_id=result['release_id'], evidence_release_id=result['read_context']['evidence_release_id'])
         citations.extend(source_document(r,result['read_context']['evidence_release_id']) for r in rows)
     return {**result,'citations':citations}
 

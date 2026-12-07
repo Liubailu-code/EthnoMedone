@@ -70,6 +70,8 @@ Set `ETHNOMED_TEXT_RETRIEVAL=1` only on a trusted local server with a reviewed, 
 
 Hybrid mode merges lexical and vector ranks using RRF. Up to 200 eligible chunks are scored exactly by cosine; larger scopes use bounded ANN overfetch followed by release, model, and scope filtering. `coverage_warnings` reports an exhausted lexical probe or incomplete filtered ANN coverage. Missing or mismatched embeddings fail explicitly. Only reviewed source excerpts are returned, capped at 640 characters each. Link results describe textual mentions, not medicinal efficacy or causal mechanisms.
 
+Set `include_graph_context=true` (GET query parameter or POST boolean field) to add separately labeled, one-hop graph context after final ranking. Seeds come only from reviewed entities linked to returned text chunks. When entity filters are provided, unrelated co-mentions are not expanded. At most eight seeds, three incident candidates per seed and twelve unique returned relations are used. Relations must have a matching source record in the same pinned evidence release. Read the representative record at `/api/evidence/{evidence_id}`. An empty result reports `no_seeds`, `no_records`, or `evidence_release_unavailable`; `truncated` marks a reached budget. This ledger context is not proof of what an excerpt claims, and is not sent to the reranker or the Agent.
+
 ## Research Agent
 
 Set `ETHNOMED_AGENT_TEXT_SHARING=1` in addition to `ETHNOMED_TEXT_RETRIEVAL=1` only when permitted to send the selected release's excerpts to the configured chat provider. This makes `search_evidence_hybrid` available to `POST /api/research` in `llm` or `auto` mode for questions up to 300 characters. The legacy `/api/ask`, offline research, and MCP tool list are unchanged.

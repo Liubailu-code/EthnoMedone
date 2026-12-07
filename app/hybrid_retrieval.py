@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from neo4j import unit_of_work
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StringConstraints, model_validator
 
-from app import graph
+from app import graph, retrieval_graph_context
 from app.guards import inspect_input
 from app.read_context import resolve
 from app.text_indexes import FULLTEXT, VECTOR, validate_cosine_vector
@@ -33,6 +33,7 @@ class RetrievalRequest(BaseModel):
     model_revision: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)] | None = None
     query_vector: list[StrictFloat] | None = Field(default=None, min_length=1, max_length=4096)
     rerank: StrictBool = False
+    include_graph_context: StrictBool = False
 
     @model_validator(mode="after")
     def validate_mode(self):
@@ -211,6 +212,10 @@ def search(request: RetrievalRequest, *, context=None, reranker: Reranker | None
             raise RetrievalUnavailable(str(exc)) from None
         if result["rerank"]["status"] == "applied":
             result["strategy"] = "graph-rrf-rerank"
+    if request.include_graph_context and result["status"] == "ok":
+        result["graph_context"] = retrieval_graph_context.related_records(
+            result["items"], request.entity_ids, result["read_context"],
+        )
     return result
 
 

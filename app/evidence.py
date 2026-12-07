@@ -24,6 +24,17 @@ RECORD_QUERY = """MATCH (r:SourceRecord {release_id:$release_id,id:$record_id})
         properties(o) AS observation,subject.id AS subject_id,subject.name AS subject_name,
         object.id AS object_id,object.name AS object_name LIMIT 1"""
 
+_REPRESENTATIVES = ("UNWIND $ids AS rid CALL (rid) { "
+                    + RELATION_QUERY.replace("$relation_id", "rid")
+                    + " } RETURN rid,assertion,record,source_release,observation,subject_id,subject_name,object_id,object_name")
+
+
+def representative_records(tx, relation_ids, *, core_release_id, evidence_release_id):
+    return [row.data() for row in tx.run(
+        _REPRESENTATIVES, ids=list(dict.fromkeys(relation_ids)), core_release_id=core_release_id,
+        release_id=evidence_release_id, after="", limit=1,
+    )]
+
 
 def relation(relation_id, *, core_release_id=None, evidence_release_id=None, context=None, after="", limit=20):
     from app.read_context import resolve

@@ -259,15 +259,17 @@ def evidence(evidence_id: str):
 def retrieve(q: str = Query(min_length=1, max_length=300), limit: int = Query(default=6, ge=1, le=20),
              entity_ids: list[hybrid_retrieval.EntityId] = Query(default=[], max_length=8),
              doc_kinds: list[hybrid_retrieval.DocKind] = Query(default=[], max_length=3),
-             text_release_id: hybrid_retrieval.TextId | None = None, ctx: dict = Depends(read_versions)):
+             text_release_id: hybrid_retrieval.TextId | None = None, include_graph_context: bool = False,
+             ctx: dict = Depends(read_versions)):
     if hybrid_retrieval.enabled() and service.backend() == "neo4j":
         try:
             args = hybrid_retrieval.RetrievalRequest(query=q, limit=limit, entity_ids=entity_ids,
-                                                    doc_kinds=doc_kinds, text_release_id=text_release_id)
+                                                    doc_kinds=doc_kinds, text_release_id=text_release_id,
+                                                    include_graph_context=include_graph_context)
         except ValidationError as exc:
             raise HTTPException(422, "Invalid text retrieval arguments") from exc
         return _retrieve_reviewed(args, ctx)
-    if entity_ids or doc_kinds or text_release_id:
+    if entity_ids or doc_kinds or text_release_id or include_graph_context:
         raise HTTPException(409, "Graph filters require enabled Neo4j text retrieval")
     if service.backend()=='sqlite-baseline':return {"items": retrieval.search(q, limit), "strategy": "bm25-char-bigram",'backend':'sqlite-baseline'}
     return {'items':[service.METHOD] if any(w in q for w in ('身份','InChIKey','方法','来源')) else [],'strategy':'static-project-method-only','text_retrieval_available':False}

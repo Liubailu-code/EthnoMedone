@@ -1,12 +1,13 @@
 import json
 import os
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from app import graph, hybrid_retrieval as hybrid
+from app import graph, hybrid_retrieval as hybrid, interactive_agent, tools
 from app.corpus_bundle import build_bundle
 from app.main import app
 from app.text_indexes import EmbeddingBundle, ensure_indexes, import_embeddings
@@ -101,10 +102,37 @@ def test_live_hybrid_scope_dense_modes_and_historical_citation(tmp_path, monkeyp
     limited = hybrid.search(hybrid.RetrievalRequest(**{**body, "mode": "vector"}), context=v2)
     assert limited["items"] == [] and "ann_filtered_coverage" in limited["coverage_warnings"]
 
-    replacement = publish(folder, CorpusReview.model_validate({**review, "approved_chunks": [approved[1]]}),
-                          expected_current=release)["release_id"]
+    class SwitchDuringChat:
+        configured = True
+        replacement = None
+
+        def chat(self, messages, *, tools, max_tokens):
+            if self.replacement is None:
+                self.replacement = publish(
+                    folder, CorpusReview.model_validate({**review, "approved_chunks": [approved[1]]}),
+                    expected_current=release,
+                )["release_id"]
+                message = {"tool_calls": [{"id": "lookup", "type": "function", "function": {
+                    "name": "search_evidence_hybrid", "arguments": '{"entity_ids":["H0000001"]}',
+                }}]}
+            else:
+                output = json.loads(messages[-1]["content"])
+                assert output["text_release_id"] == release and output["strategy"] == "graph-rrf"
+                assert output["citations"] == [{"id": citation["id"], "text": citation["text"]}]
+                message = {"content": json.dumps({"claims": [{"text": citation["text"], "citation_ids": [citation["id"]]}]})}
+            return SimpleNamespace(payload={"choices": [{"message": message}]})
+
     monkeypatch.setattr(hybrid, "MAX_POOL", 512)
+    monkeypatch.setattr(hybrid, "EXACT_SCOPE_LIMIT", 200)
+    monkeypatch.setenv("ETHNOMED_AGENT_TEXT_SHARING", "1")
+    from app.publication import switch
+    switch(v2, reason="synthetic agent retrieval")
+    provider = SwitchDuringChat()
+    agent = interactive_agent.InteractiveResearchAgent(adapter=provider)
+    result = agent.run("青石", mode="llm", query_embedding=hybrid.QueryEmbedding(model_revision=model, query_vector=[1, 0, 0]))
+    assert result["status"] == "completed" and result["citations"] == [citation]
+    assert result["trace"][0]["tool"] == tools.REVIEWED_TEXT_TOOL
     current = client.get("/api/retrieve", params={**v2, "q": "青石"}).json()
-    assert current["text_release_id"] == replacement
+    assert current["text_release_id"] == provider.replacement
     assert [item["chunk_id"] for item in current["items"]] == [second["id"]]
     assert client.get("/api/evidence/" + citation["id"]).json() == citation

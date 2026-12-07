@@ -51,12 +51,33 @@ class TextPointer(BaseModel):
     chunk: str = Field(pattern=r"^chunk:[0-9a-f]{32}$")
 
 
+class QueryEmbedding(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    model_revision: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+    query_vector: list[StrictFloat] = Field(min_length=1, max_length=4096)
+
+    @model_validator(mode="after")
+    def validate_vector(self):
+        validate_cosine_vector(self.query_vector)
+        return self
+
+
 class RetrievalUnavailable(RuntimeError):
     pass
 
 
 def enabled() -> bool:
     return os.getenv("ETHNOMED_TEXT_RETRIEVAL") == "1"
+
+
+def pin_text_release(core_release_id: str) -> str | None:
+    @unit_of_work(timeout=5)
+    def read(tx):
+        snapshot = resolve_text(tx, core_release_id)
+        return snapshot["id"] if snapshot else None
+
+    with graph.session() as handle:
+        return handle.execute_read(read)
 
 
 def lexical_query(text: str) -> str:

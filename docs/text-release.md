@@ -62,10 +62,18 @@ Use an explicit provider/model/revision identifier. One import must cover every 
 
 ## Local retrieval
 
-Set `ETHNOMED_TEXT_RETRIEVAL=1` only on a trusted local server with a reviewed, indexed release. The new API is off by default and does not change the offline/LLM question-answering modes.
+Set `ETHNOMED_TEXT_RETRIEVAL=1` only on a trusted local server with a reviewed, indexed release. This enables the retrieval API only; it does not authorize sharing excerpts with a chat provider.
 
 - `GET /api/retrieve?q=...` uses CJK full-text search. Optional repeated `entity_ids` and `doc_kinds` restrict the approved scope; entity IDs refer to reviewed links, with any-of semantics.
 - `POST /api/retrieve` accepts a JSON object with `query`, `mode` (`lexical`, `vector`, or `hybrid`), optional `entity_ids`, `doc_kinds`, and `limit`. For `vector` or `hybrid`, supply `query_vector` and the same `model_revision` used for the approved release. The server does not call an embedding or reranking provider.
 - Pass the `core_release_id`, `evidence_release_id`, and `identity_release_id` query parameters and `text_release_id` (query parameter for GET, body field for POST) to reproduce the same release selection. Old citations can be read back by their returned ID under `/api/evidence/`.
 
 Hybrid mode merges lexical and vector ranks using RRF. Up to 200 eligible chunks are scored exactly by cosine; larger scopes use bounded ANN overfetch followed by release, model, and scope filtering. `coverage_warnings` reports an exhausted lexical probe or incomplete filtered ANN coverage. Missing or mismatched embeddings fail explicitly. Only reviewed source excerpts are returned, capped at 640 characters each. Link results describe textual mentions, not medicinal efficacy or causal mechanisms.
+
+## Research Agent
+
+Set `ETHNOMED_AGENT_TEXT_SHARING=1` in addition to `ETHNOMED_TEXT_RETRIEVAL=1` only when permitted to send the selected release's excerpts to the configured chat provider. This makes `search_evidence_hybrid` available to `POST /api/research` in `llm` or `auto` mode for questions up to 300 characters. The legacy `/api/ask`, offline research, and MCP tool list are unchanged.
+
+The tool searches the original question against the text release pinned at the start of the run. The model may narrow entity IDs, document types and result count, but cannot provide the query vector or override the release. Up to four excerpts of 400 characters are sent as labeled untrusted data per tool call. Retrieval strategy and coverage warnings are visible in the tool trace.
+
+Without a vector the tool uses lexical search. To use RRF hybrid search, add `"query_embedding": {"model_revision": "...", "query_vector": [...]}` to the `/api/research` request. The vector must represent the original question using the release's embedding model and dimension. The server neither generates that vector nor sends it to the chat provider. Hybrid failure does not switch the text tool to lexical search.

@@ -25,6 +25,10 @@ class AskRequest(BaseModel):
     top_k: int = Field(default=6, ge=1, le=20)
 
 
+class ResearchRequest(AskRequest):
+    query_embedding: hybrid_retrieval.QueryEmbedding | None = None
+
+
 class ResearchWorkflowRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     question: str = Field(min_length=2, max_length=2000)
@@ -65,7 +69,7 @@ async def local_headers(request: Request, call_next):
         length = int(request.headers.get("content-length", "0"))
     except ValueError:
         return JSONResponse({"detail": "Invalid content length"}, status_code=400)
-    max_body = 131_072 if request.method == "POST" and request.url.path == "/api/retrieve" else 16_384
+    max_body = 131_072 if request.method == "POST" and request.url.path in {"/api/retrieve", "/api/research"} else 16_384
     if length > max_body:
         return JSONResponse({"detail": "Request body too large"}, status_code=413)
     response = await call_next(request)
@@ -291,9 +295,10 @@ def ask(body: AskRequest):
 
 
 @app.post("/api/research")
-def research(body: AskRequest):
+def research(body: ResearchRequest):
     """Run the upgraded controlled Agent while retaining /api/ask compatibility."""
-    return InteractiveResearchAgent().run(body.question.strip(), mode=body.mode, top_k=body.top_k)
+    return InteractiveResearchAgent().run(body.question.strip(), mode=body.mode, top_k=body.top_k,
+                                          query_embedding=body.query_embedding)
 
 
 @app.post("/api/workflows/reports")

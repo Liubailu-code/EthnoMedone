@@ -2,7 +2,7 @@
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from app import entity_details, entity_resolution, graph_analysis, repository, retrieval, service
+from app import entity_details, entity_resolution, graph_analysis, hybrid_retrieval, repository, retrieval, service
 
 
 class QueryArgs(BaseModel):
@@ -185,6 +185,16 @@ def read_analysis_receipt(payload):
     return None if "error" in result else _analysis_receipt(name, args, {**result, "read_context": ctx})
 
 
+REVIEWED_TEXT_TOOL = "search_evidence_hybrid"
+
+
+class ReviewedTextArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    entity_ids: list[hybrid_retrieval.EntityId] = Field(default_factory=list, max_length=8)
+    doc_kinds: list[hybrid_retrieval.DocKind] = Field(default_factory=list, max_length=3)
+    limit: int = Field(default=4, ge=1, le=4)
+
+
 REGISTRY = {
     'search_herbs':(QueryArgs,'按主名、别名或业务 ID 解析药材；歧义必须澄清。',lambda a:{**service.search(a.query,a.limit),'citations':[]}),
     'get_compounds':(HerbArgs,'固定版本查询药材成分与总数。',graph_compounds),
@@ -200,17 +210,24 @@ REGISTRY = {
 }
 
 
-def registry():
-    return BASELINE_REGISTRY if service.backend()=='sqlite-baseline' else REGISTRY
+def registry(*, reviewed_text=None):
+    if service.backend() == "sqlite-baseline":
+        return BASELINE_REGISTRY
+    if reviewed_text is None:
+        return REGISTRY
+    return {**REGISTRY, REVIEWED_TEXT_TOOL: (
+        ReviewedTextArgs, "在本次固定发布版中查找原始用户问题的已审核文本；可限定已确认的实体 ID 和来源类型。"
+        "有调用方提供的向量时执行混合检索，否则使用词法检索。", reviewed_text)}
 
 
-def schemas() -> list[dict]:
+def schemas(*, reviewed_text=None) -> list[dict]:
     return [{"type": "function", "function": {"name": name, "description": description,
-             "parameters": model.model_json_schema()}} for name, (model, description, _) in registry().items()]
+             "parameters": model.model_json_schema()}} for name, (model, description, _) in registry(reviewed_text=reviewed_text).items()]
 
 
-def execute(name: str, arguments: dict) -> dict:
-    if name not in registry():
+def execute(name: str, arguments: dict, *, reviewed_text=None) -> dict:
+    available = registry(reviewed_text=reviewed_text)
+    if name not in available:
         raise ValueError("工具未列入白名单")
-    model, _, handler = registry()[name]
+    model, _, handler = available[name]
     return handler(model.model_validate(arguments))

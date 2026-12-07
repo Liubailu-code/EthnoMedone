@@ -253,6 +253,36 @@ def test_report_api_requires_current_hash_and_checks_approval_row(store_factory,
     assert workflow.get(run_id)["status"] == "approved_final"
 
 
+@pytest.mark.parametrize("gate", ["scope", "final"])
+def test_report_rejection_requires_reason_and_current_checkpoint(gate, tmp_path, report_tools, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+
+    store = AuditStore(tmp_path / "report-rejection.sqlite")
+    workflow = ResearchReportWorkflow(store)
+    monkeypatch.setattr(main, "report_workflow", workflow)
+    client = TestClient(main.app)
+    run_id = workflow.start("Research evidence", subjects=["HA"])["run_id"]
+    workflow.advance(run_id)
+    scope = workflow.advance(run_id)
+    digest = scope["scope_hash"]
+    if gate == "final":
+        workflow.approve_scope(run_id, reviewer="scope reviewer", content_hash=digest)
+        digest = workflow.advance(run_id)["report_hash"]
+    url = f"/api/workflows/reports/{run_id}/{gate}-rejection"
+    payload = {"reviewer": "reviewer", "content_hash": digest, "reason": "Out of scope"}
+    assert client.post(url, json={**payload, "reason": " "}).status_code == 422
+    assert client.post(url, json={**payload, "content_hash": "0" * 64}).status_code == 409
+    result = client.post(url, json=payload)
+    assert result.status_code == 200
+    assert result.json()["status"] == "rejected"
+    assert result.json()["rejection_reason"] == "Out of scope"
+    assert result.json()[f"{gate}_approval"]["decision"] == "rejected"
+    assert client.post(url, json=payload).status_code == 409
+    assert workflow.resume(run_id)["status"] == "rejected"
+    assert store.replay_events(run_id)[-1]["payload"] == {"status": "rejected", "gate": gate, "decision": "rejected"}
+
+
 def test_historical_report_can_be_read_but_not_reapproved(tmp_path):
     store = AuditStore(tmp_path / "audit.sqlite")
     state = {"run_id": "old-report", "status": "waiting_scope_review"}
@@ -402,6 +432,7 @@ def test_report_resume_with_real_neo4j_release_change(monkeypatch, tmp_path):
     workflow = ResearchReportWorkflow(AuditStore(path))
     scope = workflow.advance(run_id)
     assert scope["read_context"] == v1
+    assert scope["data_kind"] == "synthetic"
     workflow.approve_scope(run_id, reviewer="reviewer", content_hash=scope["scope_hash"])
     draft = workflow.resume(run_id)["report"]
     assert draft["read_context"] == v1

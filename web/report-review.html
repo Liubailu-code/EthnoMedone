@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#f7f5f0"><title>报告审批 · EthnoMedOne</title><link rel="icon" href="/assets/logo.png"><link rel="stylesheet" href="/theme.css"><link rel="stylesheet" href="/reports.css"><script type="module" src="/reports.js"></script></head>
+<body data-report-page="review">
+<a class="skip-link" href="#main">跳到主要内容</a>
+<header class="site-header"><div class="header-inner shell"><a class="brand" href="/" aria-label="EthnoMed One 首页"><img src="/assets/logo.png" width="60" height="60" alt="民族医药植物与典籍标志"><span><strong class="brand-name">EthnoMed One</strong><span class="brand-caption">One Wisdom. Diverse Traditions. Shared Health.</span></span></a><nav class="site-nav" aria-label="主导航"><a href="/">首页</a><a href="/herbs.html">药材数据库</a><a href="/graph.html">图谱探索</a><a href="/compare.html">共同成分</a><a href="/reverse.html">靶点反查</a><a href="/ask.html">证据问答</a><a href="/reports.html" class="active">科研报告</a><a href="/sources.html">数据来源</a></nav></div></header>
+<main id="main" class="report-workspace shell">
+  <div class="report-heading"><div><p class="report-breadcrumb"><a href="/reports.html">科研报告</a> / 报告审批</p><h1>报告审批</h1></div><a id="back-report" class="button secondary" href="/reports.html">返回工作台</a></div>
+  <p id="report-error" class="error-message" role="alert" hidden></p>
+  <div id="run-view" class="report-layout" hidden>
+    <div>
+      <section class="report-section" aria-labelledby="run-question"><div class="report-section-head"><h2 id="run-question"></h2><span id="run-status" class="report-status" role="status"></span></div><p id="run-message" class="report-note" hidden></p></section>
+      <section id="material" class="report-section report-review-material" aria-labelledby="material-title" hidden><h2 id="material-title"></h2><div id="material-body"></div></section>
+    </div>
+    <aside class="report-sidebar"><div class="report-section-head"><h2>审批决定</h2><button id="refresh-report" class="button secondary report-compact" type="button">刷新</button></div><dl id="run-meta" class="report-meta"></dl>
+      <form id="review-form" class="report-form" hidden><label for="reviewer">审核人</label><input id="reviewer" required maxlength="120" autocomplete="name"><label for="review-decision">决定</label><select id="review-decision" required><option value="">请选择</option><option value="approval">通过</option><option value="rejection">驳回</option></select><label id="reason-label" for="review-reason" hidden>驳回理由</label><textarea id="review-reason" rows="3" maxlength="500" hidden></textarea><button class="button primary" type="submit">提交决定</button></form>
+    </aside>
+  </div>
+</main>
+<footer class="site-footer"><div class="shell"><div class="footer-main"><div class="footer-brand"><strong>EthnoMed One</strong><p>民族医药数据与证据平台<br>从传统本草，走向可追溯的研究路径。</p></div><div class="footer-links"><a href="/herbs.html">药材数据库</a><a href="/graph.html">图谱探索</a><a href="/compare.html">共同成分</a><a href="/reverse.html">靶点反查</a><a href="/ask.html">证据问答</a><a href="/reports.html">科研报告</a><a href="/sources.html">数据来源</a><a href="/docs">API 文档 ↗</a></div></div><div class="footer-bottom"><span>© 2026 EthnoMedOne · 独立研究辅助项目</span><span>结果绑定已发布版本 · 科研数据探索</span></div></div></footer>
+</body></html>

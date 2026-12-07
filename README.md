@@ -111,6 +111,7 @@ The application is published on `http://127.0.0.1:8000`. For the companion Postg
 | `POST /api/workflows/reports/{run_id}/resume` | Supply clarification and resume a waiting run |
 | `POST /api/workflows/reports/{run_id}/scope-approval` | Approve a content-hash-bound research scope |
 | `POST /api/workflows/reports/{run_id}/final-approval` | Approve a content-hash-bound report draft |
+| `POST /api/workflows/reports/{run_id}/{gate}-rejection` | Reject the `scope` or `final` gate with its current hash and a reason |
 | `GET /api/workflows/{run_id}/events/stream` | Replay workflow events as SSE |
 | `POST /api/workflows/ingest/stage` | Stage a relative path in an explicitly configured local corpus root; returns a summary only |
 
@@ -154,6 +155,8 @@ By default, reports use the local SQLite audit file, independent of the Neo4j gr
 Install `python -m pip install -e ".[worker]"`. Set `ETHNOMED_REPORT_ENGINE=langgraph` in the API process to queue new reports for a worker. Start `python scripts/run_report_worker.py` separately with the same `ETHNOMED_AUDIT_DATABASE_URL`, graph backend and graph connection settings. `--once` processes one sweep and exits. New worker-managed reports require PostgreSQL; existing reports keep their original engine. Status and approvals remain on the same local API. Do not expose these endpoints to untrusted users; they do not authenticate reviewers.
 
 The worker pauses for clarification, scope approval, and final approval. Use `/resume` to submit clarification when requested; the worker automatically picks up a queued clarification or a recorded approval. `/events/stream` replays committed events using `Last-Event-ID` or `after`, up to 200 per request; it is not a live subscription. LangGraph stores the execution position with [PostgresSaver](https://docs.langchain.com/oss/python/langgraph/add-memory#use-in-production); the application ledger remains the authority for evidence and decisions. Interrupted read-only graph calls may be repeated, but committed transitions and audit records are not duplicated.
+
+Use `/reports.html` to start or reopen a report by run ID, clarify herb names, and export the report as JSON after final approval. `/report-review.html` displays the evidence, snapshot versions, and decision for one approval round. The pages work with either report engine. The current report summarizes fixed graph tool results; it does not yet synthesize reviewed text or provide clinical advice.
 
 ## Optional Model and MCP Integrations
 

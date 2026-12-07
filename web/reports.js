@@ -1,0 +1,357 @@
+import {$, node} from './ui.js';
+import {entityLink} from './entity-links.js';
+
+const review = document.body.dataset.reportPage === 'review';
+const query = new URLSearchParams(location.search);
+const requestedGate = query.get('gate');
+const runPattern = /^[a-f0-9]{32}$/;
+const base = '/api/workflows/reports';
+const runnable = new Set(['planning', 'clarification_pending', 'gathering', 'approved_scope', 'approved_final']);
+const stopped = new Set(['completed', 'failed', 'rejected']);
+const labels = {
+  planning: '等待执行', clarification_pending: '澄清已提交', gathering: '收集证据', waiting_input: '待确认药材',
+  waiting_scope_review: '待范围审批', approved_scope: '范围审批已通过', waiting_final_review: '待报告终审',
+  approved_final: '终审已通过', completed: '已完成', failed: '执行失败', rejected: '已驳回',
+};
+const contextFields = [['核心版本', 'core_release_id'], ['证据版本', 'evidence_release_id'], ['解析版本', 'identity_release_id']];
+const reviewed = {scope: '范围审批', final: '报告终审'};
+let state, busy = false, cursor = 0, timer, boundGate = requestedGate, startOperation;
+
+async function request(path, body) {
+  let result;
+  try {
+    result = await fetch(path, {signal: AbortSignal.timeout(20000), cache: 'no-store',
+      ...(body === undefined ? {} : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})});
+  } catch (error) {
+    throw new Error(error.name === 'TimeoutError' ? '请求超时，请稍后重试。' : '无法连接报告服务。');
+  }
+  const data = await result.json().catch(() => null);
+  if (result.ok && data) return data;
+  const messages = {404: '未找到记录。', 409: '报告已变化，请核对最新状态后再操作。',
+    422: '请求不符合科研工作流要求，请核对输入。', 503: '报告或数据服务暂不可用，请稍后重试。'};
+  throw Object.assign(new Error(messages[result.status] || '请求未完成，请刷新重试。'), {status: result.status});
+}
+
+const runPath = id => `${base}/${id}`;
+const workspaceUrl = id => `/reports.html?run=${id}`;
+const reviewUrl = (id, gate) => `/report-review.html?run=${id}&gate=${gate}`;
+const gateFor = status => ({waiting_scope_review: 'scope', waiting_final_review: 'final'})[status];
+const errorBox = $('#report-error');
+function showError(error) { errorBox.textContent = error.message; errorBox.hidden = false; }
+const subjectsFrom = text => text.split(/\r?\n/).map(item => item.trim()).filter(Boolean);
+function checkSubjects(subjects) {
+  if (subjects.length > 5 || subjects.some(subject => subject.length > 300)) throw new Error('最多提交 5 项药材，每项不超过 300 字。');
+}
+const formatTime = new Intl.DateTimeFormat('zh-CN', {month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit'});
+
+function rows(list, values) {
+  list.replaceChildren();
+  for (const [label, value] of values) if (value) list.append(node('dt', label), node('dd', value));
+}
+
+function showCandidates(current) {
+  const container = $('#candidate-list');
+  const field = $('#clarify-subjects');
+  container.replaceChildren();
+  field.value = current.subjects.join('\n');
+  for (const group of current.candidates) {
+    const block = node('div', undefined, 'report-candidate');
+    block.append(node('p', `${group.query}：${group.items.length ? '候选药材' : '没有匹配的药材'}`));
+    for (const item of group.items) {
+      const choice = node('button', `${item.name || item.id} · ${item.id}`, 'button secondary report-compact');
+      choice.type = 'button';
+      choice.setAttribute('aria-pressed', 'false');
+      choice.addEventListener('click', () => {
+        if (busy) return;
+        const previous = block.querySelector('[aria-pressed="true"]');
+        const chosen = previous?.dataset.entity || group.query;
+        const values = subjectsFrom(field.value);
+        const index = values.indexOf(chosen);
+        if (index >= 0) values[index] = item.id;
+        else values.push(item.id);
+        field.value = values.join('\n');
+        previous?.setAttribute('aria-pressed', 'false');
+        choice.setAttribute('aria-pressed', 'true');
+      });
+      choice.dataset.entity = item.id;
+      block.append(choice);
+    }
+    container.append(block);
+  }
+}
+
+function citationsFor(current, onlyUsed) {
+  const map = new Map((current.evidence || []).filter(item => item.id).map(item => [item.id, item]));
+  return onlyUsed ? current.report.citation_ids.map(id => map.get(id) || {id}) : [...map.values()];
+}
+
+function evidenceList(citations) {
+  const result = node('div', undefined, 'report-evidence');
+  result.append(node('h3', `引用证据（${citations.length}）`, 'report-material-subtitle'));
+  citations.forEach((item, index) => {
+    const detail = node('details');
+    detail.id = `report-citation-${index + 1}`;
+    detail.append(node('summary', `[${index + 1}] ${item.title || '证据记录'}${item.entity_id ? ` · ${item.entity_id}` : ''}`));
+    if (item.text) detail.append(node('p', item.text));
+    const metadata = node('dl', undefined, 'report-meta');
+    rows(metadata, [['来源', item.source], ['来源版本', item.source_version], ['来源定位', item.source_locator]]);
+    if (metadata.children.length) detail.append(metadata);
+    const verify = node('button', '核对原记录', 'button secondary report-compact');
+    const feedback = node('p');
+    verify.type = 'button';
+    feedback.setAttribute('role', 'status');
+    feedback.hidden = true;
+    verify.addEventListener('click', async () => {
+      verify.disabled = true;
+      try {
+        const data = await request(`/api/evidence/${encodeURIComponent(item.id)}`);
+        const matches = data.id === item.id && data.text === item.text && data.source_version === item.source_version;
+        feedback.textContent = matches ? '已按引用版本核对一致。' : '已找到记录，但内容或版本不一致。';
+      } catch (error) { feedback.textContent = error.message; }
+      finally { verify.disabled = false; feedback.hidden = false; }
+    });
+    detail.append(verify, feedback);
+    result.append(detail);
+  });
+  return result;
+}
+
+function renderMaterial(current, gate) {
+  const target = $('#material-body');
+  target.replaceChildren();
+  const displayReport = Boolean(current.report && gate !== 'scope');
+  $('#material').hidden = !displayReport && !current.entities?.length;
+  if ($('#material').hidden) return;
+  const citations = citationsFor(current, displayReport);
+  const title = displayReport ? (current.status === 'completed' ? '终审通过的报告' : current.report.title) : '调研范围';
+  $('#material-title').textContent = title;
+  if (displayReport) {
+    const claims = node('ol', undefined, 'report-claims');
+    const numbers = new Map(citations.map((item, index) => [item.id, index + 1]));
+    for (const claim of current.report.claims) {
+      const line = node('li', claim.text);
+      for (const id of claim.citation_ids) {
+        const index = numbers.get(id);
+        if (!index) continue;
+        const link = node('a', `[${index}]`, 'report-material-link report-results-link');
+        link.href = `#report-citation-${index}`;
+        link.addEventListener('click', () => { document.getElementById(`report-citation-${index}`).open = true; });
+        line.append(link);
+      }
+      claims.append(line);
+    }
+    target.append(claims);
+    for (const limitation of current.report.limitations) target.append(node('p', limitation, 'report-note'));
+  } else {
+    const list = node('ul', undefined, 'report-entities');
+    for (const item of current.entities) {
+      const entry = node('li');
+      const title = `${item.name || item.id} · ${item.id}`;
+      const link = entityLink('herb', item, current.read_context, title);
+      link.classList.add('report-material-link');
+      entry.append(link);
+      list.append(entry);
+    }
+    target.append(list);
+  }
+  if (citations.length) target.append(evidenceList(citations));
+}
+
+function render(current) {
+  $('#run-view').hidden = false;
+  const gate = gateFor(current.status);
+  const historical = !current.checkpoint_version || Boolean(gate && !current[gate === 'scope' ? 'scope_hash' : 'report_hash']);
+  $('#run-question').textContent = current.question;
+  const indicator = $('#run-status');
+  indicator.textContent = labels[current.status] || '未知状态';
+  indicator.dataset.tone = ['rejected', 'failed'].includes(current.status) ? 'stop' : current.status.startsWith('waiting') ? 'review' : 'normal';
+  const dataScope = current.data_kind === 'synthetic' ? '合成演示 · 关系均为构造数据'
+    : current.data_backend === 'sqlite-baseline' ? '显式 SQLite 基线 · 非全量在线图'
+    : current.read_context ? '已发布图谱' : null;
+  const meta = [['运行编号', current.run_id], ['执行器', current.report_engine === 'langgraph' ? 'LangGraph Worker' : '本地确定性流程'], ['数据范围', dataScope]];
+  meta.push(...contextFields.map(([label, key]) => [label, current.read_context?.[key]]));
+  for (const key of ['scope', 'final']) {
+    const decision = current[`${key}_approval`];
+    if (decision) meta.push([reviewed[key], `${decision.decision === 'approved' ? '通过' : '驳回'} · ${decision.reviewer}`]);
+  }
+  let message = current.status === 'rejected' ? current.rejection_reason : current.status === 'failed' ? '本次报告未能通过证据或执行校验。' : '';
+  if (historical) message = '旧版报告仅供查看，不能继续执行。';
+
+  if (review) {
+    $('#back-report').href = workspaceUrl(current.run_id);
+    boundGate ||= gate;
+    const open = gate && gate === boundGate && !historical;
+    $('#review-form').hidden = !open;
+    $('#review-decision').value = '';
+    $('#review-reason').value = '';
+    updateReason();
+    const hash = current[boundGate === 'scope' ? 'scope_hash' : 'report_hash'];
+    if (boundGate && hash) meta.push(['审阅哈希 · ' + reviewed[boundGate], hash]);
+    if (gate && !open && !historical) message = '本轮已不在审批状态。';
+    renderMaterial(current, boundGate);
+  } else {
+    $('#start-view').hidden = true;
+    $('#new-report').hidden = false;
+    const steps = $('#run-steps');
+    const stage = stopped.has(current.status)
+      ? (current.status === 'completed' ? 4 : current.report ? 3 : current.scope_hash ? 2 : 1)
+      : ({waiting_scope_review: 2, approved_scope: 3, waiting_final_review: 3, approved_final: 3})[current.status] || 1;
+    steps.replaceChildren(...['确认药材', '范围审批', '报告终审', '完成'].map((label, index) => {
+      const item = node('li', label);
+      if (index + 1 === stage) item.setAttribute('aria-current', 'step');
+      if (index + 1 < stage) item.dataset.done = '';
+      return item;
+    }));
+    $('#clarify-view').hidden = current.status !== 'waiting_input' || historical;
+    if (!$('#clarify-view').hidden) showCandidates(current);
+    const openReview = $('#open-review');
+    openReview.hidden = !gate || historical;
+    if (!openReview.hidden) {
+      openReview.href = reviewUrl(current.run_id, gate);
+      openReview.textContent = `进入${reviewed[gate]}`;
+    }
+    $('#advance-report').hidden = !runnable.has(current.status) || current.report_engine === 'langgraph' || historical;
+    $('#export-report').hidden = current.status !== 'completed' || !current.report;
+    renderMaterial(current, null);
+  }
+  rows($('#run-meta'), meta);
+  $('#run-message').hidden = !message;
+  $('#run-message').textContent = message || '';
+}
+
+function accept(current) {
+  const changed = !state || state.run_id !== current.run_id || state.status !== current.status || state.updated_at !== current.updated_at;
+  state = current;
+  if (changed) render(current);
+}
+
+async function refreshEvents() {
+  if (review || !state) return;
+  const {events} = await request(`/api/workflows/${state.run_id}/events?after=${cursor}`);
+  for (const event of events) {
+    const item = node('li', labels[event.payload.status] || '状态更新');
+    const time = node('time', formatTime.format(event.created_at * 1000));
+    time.dateTime = new Date(event.created_at * 1000).toISOString();
+    item.append(time);
+    $('#run-events').append(item);
+    cursor = event.sequence;
+  }
+}
+
+async function load(id) {
+  if (!runPattern.test(id)) throw new Error('请输入有效的运行编号。');
+  const result = await request(runPath(id));
+  if (!review) history.replaceState(null, '', workspaceUrl(id));
+  accept(result);
+  await refreshEvents();
+}
+
+async function drive() {
+  for (let step = 0; step < 4 && state.report_engine !== 'langgraph' && runnable.has(state.status); step++) {
+    const current = await request(`${runPath(state.run_id)}/resume`, {});
+    if (current.status === state.status && current.updated_at === state.updated_at) break;
+    accept(current);
+  }
+  await refreshEvents();
+}
+
+function schedule() {
+  clearTimeout(timer);
+  if (!state || stopped.has(state.status) || document.hidden || (review && !runnable.has(state.status))) return;
+  timer = setTimeout(() => action(null, () => load(state.run_id), true), 3500);
+}
+
+async function action(button, fn, silent = false) {
+  if (busy) return;
+  busy = true;
+  clearTimeout(timer);
+  if (button) button.disabled = true;
+  if (!silent) errorBox.hidden = true;
+  try { await fn(); }
+  catch (error) {
+    if (!silent) showError(error);
+    if (error.status === 409 && state) {
+      try { await load(state.run_id); } catch { /* Keep the original conflict visible. */ }
+    }
+  } finally {
+    busy = false;
+    if (button) button.disabled = false;
+    schedule();
+  }
+}
+
+function bindForm(id, handler) {
+  $(id).addEventListener('submit', event => {
+    event.preventDefault();
+    action(event.submitter, handler);
+  });
+}
+function updateReason() {
+  const rejecting = $('#review-decision').value === 'rejection';
+  $('#reason-label').hidden = !rejecting;
+  $('#review-reason').hidden = !rejecting;
+  $('#review-reason').required = rejecting;
+}
+
+$('#refresh-report').addEventListener('click', event => action(event.currentTarget, () => load(state.run_id)));
+if (review) {
+  $('#review-decision').addEventListener('change', updateReason);
+  bindForm('#review-form', async () => {
+    const gate = gateFor(state.status);
+    if (!gate || gate !== boundGate) return;
+    const reviewer = $('#reviewer').value.trim();
+    const decision = $('#review-decision').value;
+    const reason = $('#review-reason').value.trim();
+    if (!reviewer || (decision === 'rejection' && !reason)) throw new Error('请填写审核人及必填理由。');
+    const payload = {reviewer, content_hash: state[gate === 'scope' ? 'scope_hash' : 'report_hash']};
+    if (decision === 'rejection') payload.reason = reason;
+    accept(await request(`${runPath(state.run_id)}/${gate}-${decision}`, payload));
+    await drive();
+  });
+} else {
+  bindForm('#start-form', async () => {
+    const question = $('#report-question').value.trim();
+    const subjects = subjectsFrom($('#report-subjects').value);
+    checkSubjects(subjects);
+    if (question.length < 2) throw new Error('请填写至少两个字符的研究问题。');
+    const input = JSON.stringify([question, subjects]);
+    if (startOperation?.input !== input) startOperation = {input, key: crypto.randomUUID()};
+    const current = await request(base, {question, subjects, operation_key: startOperation.key});
+    history.replaceState(null, '', workspaceUrl(current.run_id));
+    accept(current);
+    await drive();
+  });
+  bindForm('#open-form', () => load($('#existing-run').value.trim()));
+  bindForm('#clarify-form', async () => {
+    const clarification = subjectsFrom($('#clarify-subjects').value);
+    checkSubjects(clarification);
+    if (!clarification.length) throw new Error('请填写至少一项药材。');
+    accept(await request(`${runPath(state.run_id)}/resume`, {clarification}));
+    await drive();
+  });
+  $('#advance-report').addEventListener('click', event => action(event.currentTarget, drive));
+  $('#export-report').addEventListener('click', () => {
+    if (state.status !== 'completed' || !state.report) return;
+    const payload = {run_id: state.run_id, question: state.question, data_backend: state.data_backend, data_kind: state.data_kind, report: state.report,
+      evidence: citationsFor(state, true), scope_approval: state.scope_approval, final_approval: state.final_approval};
+    const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], {type: 'application/json'}));
+    const link = node('a');
+    link.href = url;
+    link.download = `ethnomed-report-${state.run_id}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && state && (!review || runnable.has(state.status))) action(null, () => load(state.run_id), true);
+  else clearTimeout(timer);
+});
+
+const navigation = $('.site-nav');
+const activeLink = navigation.querySelector('.active');
+if (activeLink && navigation.scrollWidth > navigation.clientWidth) {
+  navigation.scrollLeft = activeLink.offsetLeft - navigation.getBoundingClientRect().left - 15;
+}
+
+if (query.has('run') || review) action(null, () => load(query.get('run') || ''));

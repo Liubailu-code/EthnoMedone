@@ -8,6 +8,7 @@ from app import graph, evidence, entity_resolution, repository, retrieval
 from app.read_context import resolve
 
 _current=ContextVar('read_context',default=None)
+_snapshot_kind=ContextVar('snapshot_kind',default=None)
 
 
 def backend():
@@ -21,14 +22,20 @@ def request_scope(context=None):
     if backend()=='sqlite-baseline':
         yield None; return
     with graph.session() as h:
-        pinned,_=h.execute_read(lambda tx:resolve(tx,context,require_evidence=True))
+        pinned,snapshot=h.execute_read(lambda tx:resolve(tx,context,require_evidence=True))
     if not pinned.identity_release_id:raise graph.GraphUnavailable('别名与标识解析尚未发布。')
     token=_current.set(pinned)
+    kind_token=_snapshot_kind.set(snapshot.get('data_kind'))
     try:yield pinned
-    finally:_current.reset(token)
+    finally:
+        _snapshot_kind.reset(kind_token)
+        _current.reset(token)
 
 
 def context():return _current.get()
+
+
+def snapshot_kind():return _snapshot_kind.get()
 
 
 def stats():

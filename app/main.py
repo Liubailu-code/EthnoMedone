@@ -54,6 +54,10 @@ class ReportApprovalRequest(BaseModel):
     content_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class ReportRejectionRequest(ReportApprovalRequest):
+    reason: str = Field(min_length=1, max_length=500)
+
+
 audit_store = AuditStore.from_env()
 report_workflow = ResearchReportWorkflow(audit_store)
 ingestion_workflow = IngestionWorkflow(audit_store if audit_store.backend == "sqlite" else None)
@@ -357,6 +361,17 @@ def approve_report_scope(run_id: str, body: ReportApprovalRequest):
 def approve_report_final(run_id: str, body: ReportApprovalRequest):
     try:
         return report_workflow.approve_final(run_id, reviewer=body.reviewer, content_hash=body.content_hash)
+    except WorkflowConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except WorkflowError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/api/workflows/reports/{run_id}/{gate}-rejection")
+def reject_report(run_id: str, gate: Literal["scope", "final"], body: ReportRejectionRequest):
+    try:
+        return report_workflow.reject(run_id, gate=gate, reviewer=body.reviewer,
+                                      content_hash=body.content_hash, reason=body.reason)
     except WorkflowConflict as exc:
         raise HTTPException(409, str(exc)) from exc
     except WorkflowError as exc:

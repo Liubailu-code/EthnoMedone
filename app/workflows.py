@@ -8,7 +8,7 @@ import time
 import uuid
 from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from app import service, tools
 from app.audit import REPORT_RUNNABLE_STATUSES, AuditConflict, AuditStore
@@ -75,6 +75,7 @@ class ResearchReportWorkflow:
             "checkpoint_version": self.checkpoint_version, "data_backend": service.backend(),
             "report_engine": engine,
             "read_context": context.dict() if context else None,
+            "data_kind": service.snapshot_kind(),
             "tool_calls": 0, "trace": [], "candidates": [], "evidence": [], "report": None,
             "created_at": time.time(),
         }
@@ -172,6 +173,7 @@ class ResearchReportWorkflow:
                 with service.request_scope(requested) as pinned:
                     state["read_context"] = pinned.dict()
                     state["release_id"] = pinned.core_release_id
+                    state["data_kind"] = service.snapshot_kind()
             state["candidates"] = []
             state["evidence"] = []
             return self._save(before, state, "gathering")
@@ -241,7 +243,13 @@ class ResearchReportWorkflow:
         return self._decide(run_id, "scope", reviewer=reviewer, content_hash=content_hash)
 
     def reject_scope(self, run_id: str, *, reviewer: str, content_hash: str, reason: str) -> dict[str, Any]:
-        return self._decide(run_id, "scope", reviewer=reviewer, content_hash=content_hash, reason=reason)
+        return self.reject(run_id, gate="scope", reviewer=reviewer, content_hash=content_hash, reason=reason)
+
+    def reject(self, run_id: str, *, gate: Literal["scope", "final"], reviewer: str,
+               content_hash: str, reason: str) -> dict[str, Any]:
+        if not reason.strip() or len(reason) > 500:
+            raise WorkflowError("invalid rejection reason")
+        return self._decide(run_id, gate, reviewer=reviewer, content_hash=content_hash, reason=reason.strip())
 
     def _generate(self, before, state, required_approval):
         evidence = {item["id"]: item for item in state.get("evidence", []) if isinstance(item, dict) and item.get("id")}

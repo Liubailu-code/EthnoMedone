@@ -5,13 +5,14 @@ from collections import defaultdict
 from typing import Annotated, Literal
 
 from neo4j import unit_of_work
-from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StringConstraints, model_validator
 
 from app import graph
 from app.guards import inspect_input
 from app.read_context import resolve
 from app.text_indexes import FULLTEXT, VECTOR, validate_cosine_vector
 from app.text_release import EntityId, resolve_text
+from app.text_rerank import MAX_CANDIDATES, RerankUnavailable, Reranker, configured_reranker
 
 DocKind = Literal["book_json", "book_markdown", "pubmed_abstract"]
 TextId = Annotated[str, StringConstraints(pattern=r"^text-[0-9a-f]{32}$")]
@@ -31,9 +32,12 @@ class RetrievalRequest(BaseModel):
     mode: Literal["lexical", "vector", "hybrid"] = "lexical"
     model_revision: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)] | None = None
     query_vector: list[StrictFloat] | None = Field(default=None, min_length=1, max_length=4096)
+    rerank: StrictBool = False
 
     @model_validator(mode="after")
     def validate_mode(self):
+        if self.rerank and self.mode != "hybrid":
+            raise ValueError("reranking requires hybrid mode")
         if self.mode == "lexical":
             if self.model_revision is not None or self.query_vector is not None:
                 raise ValueError("lexical mode does not accept a vector or model revision")
@@ -151,11 +155,17 @@ def _dense(tx, request, params, scope):
     return matches[:budget], "ann_postfiltered", len(matches) < len(scope)
 
 
-def search(request: RetrievalRequest, *, context=None) -> dict:
+def search(request: RetrievalRequest, *, context=None, reranker: Reranker | None = None) -> dict:
     guard = inspect_input(request.query)
     if not guard.allowed:
         return {"items": [], "status": "refused", "reason": guard.category, "detail": guard.response}
     terms = lexical_query(request.query)
+    if request.rerank:
+        try:
+            reranker = reranker or configured_reranker()
+        except RerankUnavailable as exc:
+            raise RetrievalUnavailable(str(exc)) from None
+    candidate_limit = min(MAX_CANDIDATES, request.limit * 3) if request.rerank else request.limit
 
     @unit_of_work(timeout=10)
     def read(tx):
@@ -183,7 +193,7 @@ def search(request: RetrievalRequest, *, context=None) -> dict:
             if incomplete:
                 warnings.append("ann_filtered_coverage")
         ranked = (fuse(lexical, dense) if request.mode == "hybrid" else dense if request.mode == "vector" else lexical)
-        selected = ranked[:request.limit]
+        selected = ranked[:candidate_limit]
         found = {row["chunk_id"]: _citation(row.data(), core, release)
                  for row in tx.run(_CITATIONS, {**params, "ids": selected})} if selected else {}
         return {"status": "ok", "items": [found[identifier] for identifier in selected if identifier in found],
@@ -193,7 +203,15 @@ def search(request: RetrievalRequest, *, context=None) -> dict:
                 "scope_chunks": len(scope), "dense_strategy": dense_strategy, "coverage_warnings": warnings}
 
     with graph.session() as handle:
-        return handle.execute_read(read)
+        result = handle.execute_read(read)
+    if request.rerank and result["status"] == "ok":
+        try:
+            result["items"], result["rerank"] = reranker.rank(request.query, result["items"], request.limit)
+        except RerankUnavailable as exc:
+            raise RetrievalUnavailable(str(exc)) from None
+        if result["rerank"]["status"] == "applied":
+            result["strategy"] = "graph-rrf-rerank"
+    return result
 
 
 def lookup(ref: TextPointer) -> dict | None:

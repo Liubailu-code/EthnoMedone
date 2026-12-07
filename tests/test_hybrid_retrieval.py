@@ -94,6 +94,36 @@ def test_live_hybrid_scope_dense_modes_and_historical_citation(tmp_path, monkeyp
     assert client.post("/api/retrieve", params=v2, json={**body, "model_revision": "unknown"}).status_code == 503
     assert client.post("/api/retrieve", params=v2, json={**body, "query_vector": [1, 0]}).status_code == 503
 
+    from app.model_adapter import AdapterResult
+    from app.text_rerank import Reranker
+    from scripts.evaluate_retrieval import Plan, evaluate
+
+    class SyntheticReranker:
+        def rerank(self, query, documents, *, top_n):
+            assert query == "青石"
+            assert set(documents) == {"青石甲文", "青石乙文"}
+            preferred = documents.index("青石甲文")
+            indices = [preferred, 1 - preferred][:top_n]
+            return AdapterResult({"results": [{"index": idx} for idx in indices],
+                                  "meta": {"billed_units": {"search_units": 1}}}, "rerank", 1)
+
+    reranker = Reranker(SyntheticReranker(), 0.01)
+    monkeypatch.delenv("ETHNOMED_RERANK_ENABLED", raising=False)
+    assert client.post("/api/retrieve", params=v2, json={**body, "rerank": True}).status_code == 503
+    monkeypatch.setattr(hybrid, "configured_reranker", lambda: reranker)
+    reranked = client.post("/api/retrieve", params=v2, json={**body, "entity_ids": [], "rerank": True}).json()
+    assert reranked["strategy"] == "graph-rrf-rerank" and reranked["items"] == [citation]
+    assert reranked["rerank"]["estimated_cost_usd"] == pytest.approx(0.01)
+
+    plan = Plan.model_validate({**v2, "dataset_id": "two-chunk-smoke", "dataset_kind": "synthetic-smoke",
+                                "text_release_id": release, "cases": [
+        {"id": "one", "query": "青石", "entity_ids": body["entity_ids"], "judgments": {first["id"]: 2},
+         "query_embedding": {key: body[key] for key in ("model_revision", "query_vector")}}]})
+    report = evaluate(plan, 1, run_rerank=True, reranker=reranker)
+    assert set(report["arms"]) == {"lexical", "vector", "hybrid", "hybrid_graph", "hybrid_rerank"}
+    assert report["arms"]["vector"]["recall_at_k"] == 0
+    assert report["arms"]["hybrid_graph"]["recall_at_k"] == report["arms"]["hybrid_rerank"]["recall_at_k"] == 1
+
     monkeypatch.setattr(hybrid, "EXACT_SCOPE_LIMIT", 0)
     fallback = hybrid.search(hybrid.RetrievalRequest(**body), context=v2)
     assert fallback["dense_strategy"] == "ann_postfiltered"

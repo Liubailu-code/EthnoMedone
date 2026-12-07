@@ -1,10 +1,11 @@
 const $=selector=>document.querySelector(selector);
-const state={askSerial:0,asking:false};
+const state={askSerial:0,asking:false,clarificationContext:null};
 const numberFormat=new Intl.NumberFormat('zh-CN');
 function element(tag,className,text){const n=document.createElement(tag);if(className)n.className=className;if(text!==undefined&&text!==null)n.textContent=String(text);return n;}
 function displayValue(value,fallback='未提供'){if(value===undefined||value===null||value==='')return fallback;if(Array.isArray(value))return value.map(v=>typeof v==='object'?JSON.stringify(v):String(v)).join(' · ');return typeof value==='object'?JSON.stringify(value):String(value);}
 async function api(path,options={},timeout=30000){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);try{const response=await fetch(path,{...options,signal:controller.signal,headers:{Accept:'application/json',...options.headers}});const data=await response.json();if(!response.ok)throw new Error(typeof data.detail==='string'?data.detail:'查询未完成。');return data;}finally{clearTimeout(timer);}}
 function setQuestion(question, focus = false) {
+    state.clarificationContext = null;
     $("#question-input").value = question;
     if (focus) {
         $("#assistant").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -136,9 +137,27 @@ function renderAnswer(data, question) {
     const body = element("div", "answer-text");
     appendAnswerWithCitations(body, data.answer, citations);
     $("#answer-content").replaceChildren(body);
+    if (data.status === "needs_clarification" && Array.isArray(data.candidates)) {
+        const options = element("div", "answer-candidates");
+        options.setAttribute("aria-label", "候选实体");
+        for (const row of data.candidates) {
+            const item = row.item || row;
+            if (!/^[HCT]\d{7}$/.test(item.id)) continue;
+            const choice = element("button", "button secondary", `${item.name || item.gene_symbol || item.id} · ${item.id}`);
+            choice.type = "button";
+            choice.addEventListener("click", () => {
+                const term = data.clarification_query;
+                const revised = term && question.includes(term) ? question.replaceAll(term, item.id) : `${question}（${item.id}）`;
+                setQuestion(revised, true);
+                state.clarificationContext = data.read_context || null;
+            });
+            options.append(choice);
+        }
+        if (options.children.length) $("#answer-content").append(options);
+    }
     const meta = $("#answer-meta");
     meta.replaceChildren();
-    meta.append(element("span", "", data.mode === "llm" ? "模型辅助回答" : "本地证据检索"));
+    meta.append(element("span", "", data.engine === "langgraph" ? "模型辅助回答" : "本地证据检索"));
     if (typeof data.timing_ms === "number") meta.append(element("span", "", `耗时 ${numberFormat.format(Math.round(data.timing_ms))} ms`));
     if (data.run_id) meta.append(element("span", "", `记录 ${data.run_id}`));
     renderCitations(citations);
@@ -178,7 +197,8 @@ async function askQuestion(question) {
     setTab("evidence");
     $("#answer-panel").scrollIntoView({ behavior: "smooth", block: "start" });
     try {
-        const data = await api("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: q, mode: $("#mode-select").value, top_k: 6 }) }, 90000);
+        const versions = new URLSearchParams(Object.entries(state.clarificationContext || {}).filter(([,value]) => typeof value === "string"));
+        const data = await api(`/api/research${versions.size ? `?${versions}` : ""}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: q, mode: $("#mode-select").value, top_k: 6 }) }, 90000);
         if (serial !== state.askSerial) return;
         renderAnswer(data, q);
     } catch (error) {
@@ -211,5 +231,5 @@ document.querySelectorAll("[data-tab]").forEach((button) => {
     });
 });
 
-async function initialize(){try{const data=await api('/api/stats');const synthetic=data.snapshot?.data_kind==='synthetic';$('#demo-scope-note').textContent=synthetic?'当前为合成演示，全部关系为构造数据。':data.backend==='sqlite-baseline'?'当前为显式历史 SQLite 子集模式。':'当前问答查询已发布 Neo4j 图，每次回答固定数据版本。';const option=$('#mode-select option[value="llm"]');option.disabled=!data.capabilities?.llm;option.textContent=data.capabilities?.llm?'模型辅助回答':'模型辅助 · 未配置';$('#footer-version').textContent=data.version||data.snapshot?.id||'已连接数据服务';}catch(e){$('#demo-scope-note').textContent='数据服务未连接，请检查本地服务。';$('#demo-scope-note').title=e.message;}const q=new URLSearchParams(location.search).get('q');if(q)$('#question-input').value=q.slice(0,1000);}
+async function initialize(){try{const data=await api('/api/stats');const synthetic=data.snapshot?.data_kind==='synthetic';$('#demo-scope-note').textContent=synthetic?'当前为合成演示，全部关系为构造数据。':data.backend==='sqlite-baseline'?'当前为显式历史 SQLite 子集模式。':'当前问答查询已发布 Neo4j 图，每次回答固定数据版本。';const option=$('#mode-select option[value="llm"]');option.disabled=!data.capabilities?.research_llm;option.textContent=data.capabilities?.research_llm?'模型辅助回答':'模型辅助 · 未配置';$('#footer-version').textContent=data.version||data.snapshot?.id||'已连接数据服务';}catch(e){$('#demo-scope-note').textContent='数据服务未连接，请检查本地服务。';$('#demo-scope-note').title=e.message;}const q=new URLSearchParams(location.search).get('q');if(q)$('#question-input').value=q.slice(0,1000);}
 setTab('evidence');initialize();

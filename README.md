@@ -100,7 +100,7 @@ The application is published on `http://127.0.0.1:8000`. For the companion Postg
 | Endpoint | Purpose |
 | --- | --- |
 | `POST /api/ask` | Backward-compatible deterministic or model-assisted question answering |
-| `POST /api/research` | Controlled `InteractiveResearchAgent` execution (`offline`, `llm`, or explicit-degradation `auto`) |
+| `POST /api/research` | Deterministic `offline` or bounded LangGraph `llm` / `auto` research; accepts graph release query parameters |
 | `GET /api/graph/resolve` | Resolve Herb, Compound, or Target candidates |
 | `GET /api/graph/herbs/{id}/compounds` | Paginated herb-to-compound traversal |
 | `GET /api/graph/compare` | Exact common-compound comparison for two herbs |
@@ -150,6 +150,10 @@ Before its first graph query the report saves the core, evidence, and identity r
 ### Optional PostgreSQL Report Storage
 
 By default, reports use the local SQLite audit file, independent of the Neo4j graph backend. To store report checkpoints, approvals, tool audit, and replayable events in PostgreSQL, install `python -m pip install -e ".[postgres]"` and set `ETHNOMED_AUDIT_DATABASE_URL` in the app or CLI process environment. Use a dedicated, access-controlled database; checkpoints include questions and evidence snippets. The application initializes its audit schema on first use and does not fall back to a local report file when PostgreSQL is unavailable. Existing SQLite reports are not copied automatically, and ingestion staging remains local.
+
+### Optional LangGraph Research Mode
+
+Install `python -m pip install -e ".[research]"` and configure the model environment variables to enable model-assisted evidence Q&A. The online path runs model, allowlisted tools, and evidence validation as LangGraph nodes. A non-unique entity resolution ends the request; the evidence Q&A page lets the user choose a business ID and submit a new request pinned to the same graph version. This is not a durable chat session. `offline` remains the default and `/api/ask` remains compatible. API callers using `auto` get an explicitly marked offline response only for model unavailability, not rejected evidence or exhausted budgets.
 
 ### Optional LangGraph Report Worker
 

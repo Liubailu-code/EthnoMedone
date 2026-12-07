@@ -231,5 +231,7 @@ def _ask(question: str, mode: str = "offline", top_k: int = 6) -> dict:
 
 def ask(question: str, mode: str = 'offline', top_k: int = 6) -> dict:
     # One context for resolution, every tool call, citations and replay, including LLM mode.
+    if service.context() is not None:
+        return _ask(question,mode,top_k)
     with service.request_scope():
         return _ask(question,mode,top_k)

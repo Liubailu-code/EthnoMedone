@@ -41,6 +41,7 @@ def answer(citation_id):
 
 @pytest.fixture
 def enabled_graph(monkeypatch):
+    pytest.importorskip("langgraph.graph")
     pinned = ReadContext(CORE, "evidence", "identity")
 
     @contextmanager

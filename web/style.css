@@ -8,3 +8,4 @@
 .trace-step{display:flex;gap:12px;align-items:start;border-bottom:1px solid #e1d5c1;padding:15px 0;min-width:0}.trace-step>div{flex:1;min-width:0}.trace-step-index{font:11px/1.8 var(--sans);color:#b19a71;flex:none}.trace-step-name{font-size:13px;color:#7d6241}.trace-step-detail{font:10px/1.9 var(--sans);color:#9d8a6e;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:7px}.trace-time{font:10px/1.8 var(--sans);color:#aa987b;white-space:nowrap;flex:none}
 
 .entity-link{color:var(--brand);text-decoration:underline;text-underline-offset:4px}.compound-name.entity-link{display:inline-block}
+.answer-candidates{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.answer-candidates .button{max-width:100%;text-align:left;overflow-wrap:anywhere;white-space:normal}

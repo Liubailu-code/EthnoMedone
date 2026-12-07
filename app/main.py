@@ -13,7 +13,7 @@ from app import agent, repository, retrieval, graph, service, entity_resolution,
 from app.config import ROOT, llm_configured
 from app.audit import AuditStore, AuditUnavailable
 from app.corpus import SOURCE_SUFFIXES
-from app.interactive_agent import InteractiveResearchAgent
+from app.interactive_agent import InteractiveResearchAgent, langgraph_available
 from app import hybrid_retrieval
 from app.workflows import IngestionWorkflow, ResearchReportWorkflow, WorkflowConflict, WorkflowError
 
@@ -240,7 +240,8 @@ def health():
 @app.get("/api/stats")
 def stats():
     data=service.stats()
-    return {**data,"capabilities":{**data["capabilities"],"llm":llm_configured()}}
+    model = llm_configured()
+    return {**data,"capabilities":{**data["capabilities"],"llm":model,"research_llm":model and langgraph_available()}}
 
 
 @app.get("/api/search")
@@ -308,10 +309,11 @@ def ask(body: AskRequest):
 
 
 @app.post("/api/research")
-def research(body: ResearchRequest):
+def research(body: ResearchRequest, ctx: dict = Depends(read_versions)):
     """Run the upgraded controlled Agent while retaining /api/ask compatibility."""
     return InteractiveResearchAgent().run(body.question.strip(), mode=body.mode, top_k=body.top_k,
-                                          query_embedding=body.query_embedding)
+                                          query_embedding=body.query_embedding,
+                                          read_context={key: value for key, value in ctx.items() if value})
 
 
 @app.post("/api/workflows/reports")

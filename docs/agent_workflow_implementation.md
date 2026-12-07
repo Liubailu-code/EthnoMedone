@@ -23,12 +23,13 @@
 - Phase 3 报告持久化：首次查图前保存核心、证据和解析版本，澄清及进程重开后继续按旧版本读取；已审批材料的生成与归档不再重新查图。范围审批绑定问题、候选与证据，终审绑定报告草稿；两处都绑定完整读取版本。每条陈述只引用该实体查询返回的证据。审批调用必须提供当前内容哈希；相同检查点上的竞争决定只允许一次提交，审批、工具摘要、状态与事件按相应节点同事务写入。旧检查点仅供读取，用新的 `operation_key` 重新开始。
 - Phase 3 独立报告 Worker：`ETHNOMED_REPORT_ENGINE=langgraph` 仅影响新建报告；API 写入任务、澄清和双审批，`scripts/run_report_worker.py` 独立轮询并推进。LangGraph `PostgresSaver` 保存运行 ID 和执行位置；材料、审批和事件以审计表为准。按报告加 PostgreSQL advisory lock，分别等待澄清、范围审批和终审。事件接口支持 `Last-Event-ID` 或 `after` 断点补读，不是持续推流。
 - Phase 3 报告页面：`/reports.html` 管理新建、消歧、按运行编号恢复和终审后 JSON 导出；`/report-review.html` 查看指定轮次的版本与证据，并按对应哈希通过或驳回。浏览器用隔离合成图验证桌面和窄屏布局、两轮审批、过期审批拒绝、引用回读与导出。页面未增加全局报告列表或身份认证，仅供可信本地环境使用。
+- Phase 3 已审核文本：默认仅图谱；启用 `ETHNOMED_TEXT_RETRIEVAL` 后，新建报告可显式选择文本。首次采集前固定兼容文本发布，消歧后按确认的药材 ID 检索人工链接的片段，最多 4 条。摘录与图谱陈述分开，两轮审批绑定摘录文本与版本；终审后的 JSON 保留可回读引用。没有合适发布时维持待执行，无命中时明确留空，不扩大检索范围。此路径为图谱加本地关键词检索，不调用模型、向量或重排。
 
 ## 验收边界
 
 `python -m pytest -q` 覆盖原有图/服务回归和 Agent/Workflow 离线契约。设置 `ETHNOMED_TEST_POSTGRES_URL` 后，`python -m pytest -q tests/test_audit.py` 会在指定测试库中创建临时 schema，验证双后端事务回滚、并发事件编号、重新打开后的状态/审批回读和 API 回放。2026-12-06 在隔离 PostgreSQL 17 上运行全量测试：52 通过、3 跳过；GitHub Actions 另配置 PostgreSQL 16 测试。
 
-默认仍使用确定性 runner；LangGraph 报告 Worker 必须显式启用，启用后不回退到 SQLite。启用 PostgreSQL 不会自动迁移本地历史，不影响 Neo4j 数据后端。混合文本报告、实时推流、取消和完整故障矩阵待做。当前工作区未安装 Docker Desktop，因此本机未宣称 Compose/Langfuse 实跑通过；安装 Docker 后使用 `scripts/dev_stack.ps1 -Action Up -Full` 完成联合健康验收。FastMCP 客户端和真实模型仍需独立联调。
+默认仍使用确定性 runner；LangGraph 报告 Worker 必须显式启用，启用后不回退到 SQLite。启用 PostgreSQL 不会自动迁移本地历史，不影响 Neo4j 数据后端。报告向量排序、实时推流、取消和完整故障矩阵待做。当前工作区未安装 Docker Desktop，因此本机未宣称 Compose/Langfuse 实跑通过；安装 Docker 后使用 `scripts/dev_stack.ps1 -Action Up -Full` 完成联合健康验收。FastMCP 客户端和真实模型仍需独立联调。
 
 2026-12-07 用隔离 PostgreSQL 17 和 Neo4j 5.26.34 合成图运行全量测试，验证并发审批、故障回滚、审计记录被改动时拒绝推进，以及发布切换后续跑和引用回读。未提交检查点的只读工具查询可能在重试时执行多次，但不会产生重复的已提交审计记录。
 

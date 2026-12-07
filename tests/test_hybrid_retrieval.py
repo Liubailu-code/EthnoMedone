@@ -48,6 +48,114 @@ def test_local_api_is_opt_in_and_guard_runs_before_database(monkeypatch):
     assert client.get("/api/retrieve", params={"q": "research"}).status_code == 503
 
 
+def test_report_text_is_opt_in_and_requires_a_compatible_release(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from app import main, service
+    from app.audit import AuditStore
+    from app.read_context import ReadContext
+    from app.workflows import ResearchReportWorkflow
+
+    workflow = ResearchReportWorkflow(AuditStore(tmp_path / "report.sqlite"))
+    monkeypatch.setattr(main, "report_workflow", workflow)
+    monkeypatch.setenv("ETHNOMED_REPORT_ENGINE", "deterministic")
+    monkeypatch.setenv("ETHNOMED_BACKEND", "neo4j")
+    monkeypatch.setattr(service, "request_scope", lambda *_: nullcontext(ReadContext("core-1", "ev-1", "id-1")))
+    monkeypatch.delenv("ETHNOMED_TEXT_RETRIEVAL", raising=False)
+    client = TestClient(app)
+    path = "/api/workflows/reports"
+    payload = {"question": "reviewed fixture", "subjects": ["H0000001"], "include_reviewed_text": True}
+    assert client.get(f"{path}/options").json() == {"reviewed_text_enabled": False}
+    assert client.post(path, json=payload).status_code == 409
+    monkeypatch.setenv("ETHNOMED_TEXT_RETRIEVAL", "1")
+    monkeypatch.setenv("ETHNOMED_BACKEND", "sqlite-baseline")
+    assert client.post(path, json=payload).status_code == 409
+    monkeypatch.setenv("ETHNOMED_BACKEND", "neo4j")
+    assert client.get(f"{path}/options").json() == {"reviewed_text_enabled": True}
+    assert client.post(path, json={**payload, "question": "x" * 301}).status_code == 422
+    assert client.post(path, json={**payload, "include_reviewed_text": "true"}).status_code == 422
+    pending = client.post(path, json={**payload, "operation_key": "review-key"}).json()
+    assert pending["status"] == "planning"
+    assert client.post(path, json={**payload, "operation_key": "review-key", "include_reviewed_text": False}).status_code == 409
+    run_path = f"{path}/{pending['run_id']}"
+    monkeypatch.setattr(hybrid, "pin_text_release", lambda core: None)
+    assert client.post(f"{run_path}/resume", json={}).status_code == 503
+    assert client.get(run_path).json() == pending
+    graph_only = client.post(path, json={**payload, "include_reviewed_text": False}).json()
+    assert graph_only["status"] == "gathering" and "text_release_id" not in graph_only
+
+
+@pytest.mark.skipif(os.getenv("ETHNOMED_GRAPH_TESTS") != "1", reason="Requires isolated synthetic Neo4j")
+def test_report_pins_reviewed_text_through_clarification_and_approval(tmp_path, monkeypatch):
+    from app import main
+    from app.audit import AuditStore
+    from app.workflows import ResearchReportWorkflow
+    from scripts.synthetic_demo import generate, install
+
+    monkeypatch.setenv("ETHNOMED_BACKEND", "neo4j")
+    monkeypatch.setenv("ETHNOMED_TEXT_RETRIEVAL", "1")
+    monkeypatch.setenv("ETHNOMED_REPORT_ENGINE", "deterministic")
+    root = tmp_path / "graph"
+    _, v2 = generate(root)
+    install(root)
+    core = v2["core_release_id"]
+    ensure_indexes()
+    source = tmp_path / "report-fixture.md"
+    source.write_text("# First\n青石甲记录\n# Second\n青石乙记录", encoding="utf-8")
+    folder = tmp_path / "bundle"
+    manifest = build_bundle(source, folder)
+    chunks = [json.loads(line) for line in (folder / "chunks.jsonl").read_bytes().splitlines()]
+    approved = [{"chunk_id": row["id"], "content_hash": row["content_hash"], "entity_ids": [f"H000000{i}"],
+                 "use_basis": "synthetic fixture"} for i, row in enumerate(chunks, start=1)]
+    review = {"bundle_id": manifest["bundle_id"], "core_release_id": core, "reviewer": uuid4().hex}
+    release = publish(folder, CorpusReview.model_validate({**review, "approved_chunks": approved}),
+                      expected_current=hybrid.pin_text_release(core))["release_id"]
+    store = AuditStore(tmp_path / "report.sqlite")
+    monkeypatch.setattr(main, "report_workflow", ResearchReportWorkflow(store))
+    client = TestClient(app)
+    result = client.post("/api/workflows/reports", json={"question": "青石", "subjects": ["同名药"],
+                                                         "include_reviewed_text": True})
+    assert result.status_code == 200
+    path = f"/api/workflows/reports/{result.json()['run_id']}"
+    plan = client.post(f"{path}/resume", json={}).json()
+    assert plan["status"] == "gathering" and plan["text_release_id"] == release and plan["read_context"] == v2
+    waiting = client.post(f"{path}/resume", json={}).json()
+    assert waiting["status"] == "waiting_input" and waiting["evidence"] == []
+    replacement = publish(folder, CorpusReview.model_validate({**review, "approved_chunks": [approved[1]]}),
+                          expected_current=release)["release_id"]
+    assert replacement != release and hybrid.pin_text_release(core) == replacement
+    assert client.post(f"{path}/resume", json={"clarification": ["H0000001"]}).json()["status"] == "gathering"
+    scope = client.post(f"{path}/resume", json={}).json()
+    assert scope["status"] == "waiting_scope_review" and scope["read_context"] == v2
+    appendix = scope["reviewed_text"]
+    assert appendix["text_release_id"] == release and appendix["strategy"] == "graph-lexical"
+    assert scope["trace"][-1]["tool"] == tools.REVIEWED_TEXT_TOOL
+    text_id, = appendix["citation_ids"]
+    excerpt = next(item for item in scope["evidence"] if item["id"] == text_id)
+    assert excerpt["chunk_id"] == chunks[0]["id"]
+    assert client.get(f"/api/evidence/{text_id}").json() == excerpt
+    approve = {"reviewer": "fixture reviewer", "content_hash": scope["scope_hash"]}
+    assert client.post(f"{path}/scope-approval", json=approve).status_code == 200
+    draft = client.post(f"{path}/resume", json={}).json()
+    assert draft["report"]["reviewed_text"] == appendix
+    assert text_id in draft["report"]["citation_ids"]
+    assert all(text_id not in claim["citation_ids"] for claim in draft["report"]["claims"])
+    tampered = {**draft, "evidence": [{**item, "text": "Altered"} if item["id"] == text_id else item for item in draft["evidence"]]}
+    store.update_run(draft["run_id"], tampered)
+    approve["content_hash"] = draft["report_hash"]
+    assert client.post(f"{path}/final-approval", json=approve).status_code == 409
+    store.update_run(draft["run_id"], draft)
+    assert client.post(f"{path}/final-approval", json=approve).status_code == 200
+    assert client.post(f"{path}/resume", json={}).json()["status"] == "completed"
+
+    result = client.post("/api/workflows/reports", json={"question": "青石", "subjects": ["H0000001"],
+                                                         "include_reviewed_text": True}).json()
+    new_path = f"/api/workflows/reports/{result['run_id']}/resume"
+    client.post(new_path, json={}).raise_for_status()
+    new_scope = client.post(new_path, json={}).json()
+    assert new_scope["reviewed_text"]["text_release_id"] == replacement
+    assert new_scope["reviewed_text"]["citation_ids"] == []
+
+
 @pytest.mark.skipif(os.getenv("ETHNOMED_GRAPH_TESTS") != "1", reason="Requires isolated synthetic Neo4j")
 def test_live_hybrid_scope_dense_modes_and_historical_citation(tmp_path, monkeypatch):
     from scripts.synthetic_demo import generate, install

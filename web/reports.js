@@ -85,10 +85,11 @@ function citationsFor(current, onlyUsed) {
   return onlyUsed ? current.report.citation_ids.map(id => map.get(id) || {id}) : [...map.values()];
 }
 
-function evidenceList(citations) {
+function evidenceList(citations, {title = '引用证据', offset = 0} = {}) {
   const result = node('div', undefined, 'report-evidence');
-  result.append(node('h3', `引用证据（${citations.length}）`, 'report-material-subtitle'));
-  citations.forEach((item, index) => {
+  result.append(node('h3', `${title}（${citations.length}）`, 'report-material-subtitle'));
+  citations.forEach((item, position) => {
+    const index = offset + position;
     const detail = node('details');
     detail.id = `report-citation-${index + 1}`;
     detail.append(node('summary', `[${index + 1}] ${item.title || '证据记录'}${item.entity_id ? ` · ${item.entity_id}` : ''}`));
@@ -105,7 +106,8 @@ function evidenceList(citations) {
       verify.disabled = true;
       try {
         const data = await request(`/api/evidence/${encodeURIComponent(item.id)}`);
-        const matches = data.id === item.id && data.text === item.text && data.source_version === item.source_version;
+        const matches = data.id === item.id && data.text === item.text && data.source_version === item.source_version &&
+          data.content_hash === item.content_hash;
         feedback.textContent = matches ? '已按引用版本核对一致。' : '已找到记录，但内容或版本不一致。';
       } catch (error) { feedback.textContent = error.message; }
       finally { verify.disabled = false; feedback.hidden = false; }
@@ -122,7 +124,11 @@ function renderMaterial(current, gate) {
   const displayReport = Boolean(current.report && gate !== 'scope');
   $('#material').hidden = !displayReport && !current.entities?.length;
   if ($('#material').hidden) return;
-  const citations = citationsFor(current, displayReport);
+  const appendix = displayReport ? current.report.reviewed_text : current.reviewed_text;
+  const appendixIds = new Set(appendix?.citation_ids);
+  const allCitations = citationsFor(current, displayReport);
+  const citations = allCitations.filter(item => !appendixIds.has(item.id));
+  const excerpts = allCitations.filter(item => appendixIds.has(item.id));
   const title = displayReport ? (current.status === 'completed' ? '终审通过的报告' : current.report.title) : '调研范围';
   $('#material-title').textContent = title;
   if (displayReport) {
@@ -155,6 +161,15 @@ function renderMaterial(current, gate) {
     target.append(list);
   }
   if (citations.length) target.append(evidenceList(citations));
+  if (appendix) {
+    const section = evidenceList(excerpts, {title: '已审核文本摘录', offset: citations.length});
+    section.classList.add('report-reviewed-text');
+    if (!excerpts.length) section.append(node('p', '在已确认药材范围内未检索到匹配摘录。', 'report-note'));
+    if (appendix.coverage_warnings?.includes('lexical_probe_limit')) {
+      section.append(node('p', '关键词检索已达候选上限，结果可能不完整。', 'report-note'));
+    }
+    target.append(section);
+  }
 }
 
 function render(current) {
@@ -170,6 +185,7 @@ function render(current) {
     : current.read_context ? '已发布图谱' : null;
   const meta = [['运行编号', current.run_id], ['执行器', current.report_engine === 'langgraph' ? 'LangGraph Worker' : '本地确定性流程'], ['数据范围', dataScope]];
   meta.push(...contextFields.map(([label, key]) => [label, current.read_context?.[key]]));
+  if (current.include_reviewed_text) meta.push(['已审核文本版本', current.text_release_id || '待固定']);
   for (const key of ['scope', 'final']) {
     const decision = current[`${key}_approval`];
     if (decision) meta.push([reviewed[key], `${decision.decision === 'approved' ? '通过' : '驳回'} · ${decision.reviewer}`]);
@@ -309,14 +325,21 @@ if (review) {
     await drive();
   });
 } else {
+  if (!query.has('run')) {
+    request(`${base}/options`).then(options => {
+      $('#report-text-option').hidden = !options.reviewed_text_enabled;
+    }).catch(() => { /* The default graph-only form remains available. */ });
+  }
   bindForm('#start-form', async () => {
     const question = $('#report-question').value.trim();
     const subjects = subjectsFrom($('#report-subjects').value);
     checkSubjects(subjects);
     if (question.length < 2) throw new Error('请填写至少两个字符的研究问题。');
-    const input = JSON.stringify([question, subjects]);
+    const include_reviewed_text = $('#report-reviewed-text').checked;
+    if (include_reviewed_text && question.length > 300) throw new Error('纳入已审核文本时，研究问题不能超过 300 字。');
+    const input = JSON.stringify([question, subjects, include_reviewed_text]);
     if (startOperation?.input !== input) startOperation = {input, key: crypto.randomUUID()};
-    const current = await request(base, {question, subjects, operation_key: startOperation.key});
+    const current = await request(base, {question, subjects, include_reviewed_text, operation_key: startOperation.key});
     history.replaceState(null, '', workspaceUrl(current.run_id));
     accept(current);
     await drive();

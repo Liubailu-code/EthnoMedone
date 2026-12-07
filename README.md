@@ -108,6 +108,7 @@ The application is published on `http://127.0.0.1:8000`. For the companion Postg
 | `GET /api/graph/herbs/{id}/subgraph` | Bounded local subgraph |
 | `GET /api/evidence/{id}` | Read a validated evidence record |
 | `POST /api/workflows/reports` | Start a recoverable research-report workflow |
+| `GET /api/workflows/reports/options` | Check whether the server enables reviewed-text report requests |
 | `POST /api/workflows/reports/{run_id}/resume` | Supply clarification and resume a waiting run |
 | `POST /api/workflows/reports/{run_id}/scope-approval` | Approve a content-hash-bound research scope |
 | `POST /api/workflows/reports/{run_id}/final-approval` | Approve a content-hash-bound report draft |
@@ -156,7 +157,9 @@ Install `python -m pip install -e ".[worker]"`. Set `ETHNOMED_REPORT_ENGINE=lang
 
 The worker pauses for clarification, scope approval, and final approval. Use `/resume` to submit clarification when requested; the worker automatically picks up a queued clarification or a recorded approval. `/events/stream` replays committed events using `Last-Event-ID` or `after`, up to 200 per request; it is not a live subscription. LangGraph stores the execution position with [PostgresSaver](https://docs.langchain.com/oss/python/langgraph/add-memory#use-in-production); the application ledger remains the authority for evidence and decisions. Interrupted read-only graph calls may be repeated, but committed transitions and audit records are not duplicated.
 
-Use `/reports.html` to start or reopen a report by run ID, clarify herb names, and export the report as JSON after final approval. `/report-review.html` displays the evidence, snapshot versions, and decision for one approval round. The pages work with either report engine. The current report summarizes fixed graph tool results; it does not yet synthesize reviewed text or provide clinical advice.
+Use `/reports.html` to start or reopen a report by run ID, clarify herb names, and export the report as JSON after final approval. `/report-review.html` displays the evidence, snapshot versions, and decision for one approval round. The pages work with either report engine.
+
+Reports use graph evidence by default. With `ETHNOMED_TEXT_RETRIEVAL=1` on both the API and worker, select **纳入已审核文本** when opening a new report (API: `include_reviewed_text: true`; CLI: `--include-reviewed-text`). The workflow pins a compatible text release before gathering evidence and runs local keyword retrieval against manually linked, confirmed herbs. Matching excerpts are a separate appendix included in both approvals and the JSON export. This report path does not use vectors, reranking, or external models. If compatible text is unavailable, the opted-in run remains pending; it does not switch to a graph-only report. Start a separate graph-only report using a new operation key, or retry after publishing a compatible text release.
 
 ## Optional Model and MCP Integrations
 

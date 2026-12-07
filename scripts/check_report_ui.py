@@ -35,6 +35,8 @@ def main():
     parser.add_argument("--base-url", default="http://127.0.0.1:18868")
     parser.add_argument("--chrome", type=Path)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--reviewed-text", action="store_true",
+                        help="Also test the published synthetic report-text fixture")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     base = args.base_url.rstrip("/")
@@ -104,6 +106,38 @@ def main():
         expect(page.locator("#export-report")).to_be_hidden()
         layout(page)
         page.screenshot(path=args.output / "workspace-mobile.png", full_page=True)
+        if args.reviewed_text:
+            page.goto(f"{base}/reports.html")
+            page.locator("#report-question").fill("\u9752\u77f3")
+            page.locator("#report-subjects").fill("H0000002")
+            checkbox = page.locator("#report-reviewed-text")
+            expect(checkbox).to_be_visible()
+            expect(checkbox).not_to_be_checked()
+            checkbox.check()
+            page.locator("#start-form button").click()
+            page.locator("#open-review").click()
+            text = page.locator(".report-reviewed-text details")
+            expect(text).to_have_count(1)
+            text.locator("summary").click()
+            text.locator("button").click()
+            expect(text.locator("[role=status]")).to_have_text("\u5df2\u6309\u5f15\u7528\u7248\u672c\u6838\u5bf9\u4e00\u81f4\u3002")
+            layout(page)
+            page.evaluate("window.scrollTo({top: 0, behavior: 'instant'})")
+            page.screenshot(path=args.output / "reviewed-text-mobile.png", full_page=True)
+            submit(page, "approval")
+            page.locator("#back-report").click()
+            page.locator("#open-review").click()
+            expect(text).to_have_count(1)
+            submit(page, "approval")
+            page.locator("#back-report").click()
+            with page.expect_download() as pending:
+                page.locator("#export-report").click()
+            path = args.output / "synthetic-report-with-text.json"
+            pending.value.save_as(path)
+            artifact = json.loads(path.read_text(encoding="utf-8"))
+            appendix = artifact["report"]["reviewed_text"]
+            source, = [item for item in artifact["evidence"] if item["id"] in appendix["citation_ids"]]
+            assert source["source_version"] == appendix["text_release_id"]
         assert not errors, errors
     print("Report browser checks passed (1440x1000 and 390x844).")
 

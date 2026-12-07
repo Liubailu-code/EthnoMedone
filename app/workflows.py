@@ -10,7 +10,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Literal
 
-from app import service, tools
+from app import hybrid_retrieval, service, tools
 from app.audit import REPORT_RUNNABLE_STATUSES, AuditConflict, AuditStore
 from app.corpus import VERSION as CORPUS_VERSION, extract
 from app.guards import inspect_input, validate_claims
@@ -42,6 +42,10 @@ class ResearchReportWorkflow:
     runnable = frozenset(REPORT_RUNNABLE_STATUSES)
     waiting = frozenset({"waiting_input", "waiting_scope_review", "waiting_final_review"})
 
+    @staticmethod
+    def reviewed_text_available() -> bool:
+        return service.backend() == "neo4j" and hybrid_retrieval.enabled()
+
     def __init__(self, store: AuditStore | None = None, *, max_subjects: int = 5, max_tool_calls: int = 16,
                  engine: str = "deterministic"):
         self.store = store or AuditStore.from_env()
@@ -51,7 +55,7 @@ class ResearchReportWorkflow:
 
     def start(self, question: str, *, subjects: list[str] | None = None,
               operation_key: str | None = None, release_id: str | None = None,
-              engine: str = "deterministic") -> dict[str, Any]:
+              engine: str = "deterministic", include_reviewed_text: bool = False) -> dict[str, Any]:
         if not isinstance(question, str) or not question.strip():
             raise WorkflowError("question is required")
         if not inspect_input(question).allowed:
@@ -61,10 +65,17 @@ class ResearchReportWorkflow:
             raise WorkflowError("Unknown report engine")
         if engine == "langgraph":
             self.store.require_postgres()
-        operation_key = operation_key or "report:" + _digest({"question": question.strip(), "subjects": subjects})
+        request = {"question": question.strip(), "subjects": subjects}
+        if include_reviewed_text:
+            if len(request["question"]) > 300:
+                raise WorkflowError("Reviewed text search requires a question of at most 300 characters")
+            request["include_reviewed_text"] = True
+        operation_key = operation_key or "report:" + _digest(request)
         existing = self.store.get_run_by_operation(operation_key)
         if existing:
-            return _operation_state(existing, self.name)
+            return self._check_text_option(existing, include_reviewed_text)
+        if include_reviewed_text and not self.reviewed_text_available():
+            raise WorkflowConflict("Reviewed text search is not enabled for reports on this backend")
         run_id = uuid.uuid4().hex
         context = service.context()
         if context and release_id and release_id != context.core_release_id:
@@ -79,12 +90,20 @@ class ResearchReportWorkflow:
             "tool_calls": 0, "trace": [], "candidates": [], "evidence": [], "report": None,
             "created_at": time.time(),
         }
+        if include_reviewed_text:
+            state["include_reviewed_text"] = True
         stored = self.store.create_run(
             run_id=run_id, operation_key=operation_key, workflow=self.name,
             state=state, release_id=state["release_id"], content_hash=_digest(state),
             event=("workflow_started", {"status": state["status"], "workflow": self.name}),
         )
-        return _operation_state(stored, self.name)
+        return self._check_text_option(stored, include_reviewed_text)
+
+    def _check_text_option(self, stored, requested):
+        state = _operation_state(stored, self.name)
+        if bool(state.get("include_reviewed_text")) != requested:
+            raise WorkflowConflict("This operation key already belongs to a different evidence scope")
+        return state
 
     def get(self, run_id: str) -> dict[str, Any] | None:
         row = self.store.get_run(run_id)
@@ -129,11 +148,12 @@ class ResearchReportWorkflow:
             raise WorkflowConflict(str(exc)) from exc
         return state
 
-    def _call(self, state, audits, name, args):
+    def _call(self, state, audits, name, args, *, reviewed_text=None):
         if state["tool_calls"] >= self.max_tool_calls:
             raise WorkflowError("tool budget exceeded")
         started = time.perf_counter()
-        result = tools.execute(name, args)
+        result = (tools.execute(name, args, reviewed_text=reviewed_text) if reviewed_text
+                  else tools.execute(name, args))
         elapsed = round((time.perf_counter() - started) * 1000, 2)
         state["tool_calls"] += 1
         state["trace"].append({"step": state["tool_calls"], "tool": name, "status": "completed", "elapsed_ms": elapsed,
@@ -141,6 +161,35 @@ class ResearchReportWorkflow:
         audits.append((name, args, result, elapsed))
         state["evidence"].extend(result.get("citations", []))
         return result
+
+    def _pin_report_text(self, state):
+        if not self.reviewed_text_available():
+            raise hybrid_retrieval.RetrievalUnavailable("Reviewed text search is disabled")
+        if not state.get("text_release_id"):
+            release = hybrid_retrieval.pin_text_release(state["read_context"]["core_release_id"])
+            if release is None:
+                raise hybrid_retrieval.RetrievalUnavailable("No approved text release is published for this graph release")
+            state["text_release_id"] = release
+
+    def _collect_reviewed_text(self, state, audits, entity_ids):
+        if not self.reviewed_text_available():
+            raise hybrid_retrieval.RetrievalUnavailable("Reviewed text search is disabled")
+        release = state["text_release_id"]
+
+        def retrieve(args):
+            request = hybrid_retrieval.RetrievalRequest(query=state["question"], text_release_id=release,
+                                                        entity_ids=args.entity_ids, limit=args.limit)
+            result = hybrid_retrieval.search(request, context=state["read_context"])
+            if result.get("status") != "ok" or result.get("text_release_id") != release:
+                raise hybrid_retrieval.RetrievalUnavailable("Pinned reviewed text search did not complete")
+            return {"status": "ok", "citations": result["items"], "strategy": result["strategy"],
+                    "coverage_warnings": result["coverage_warnings"]}
+
+        result = self._call(state, audits, tools.REVIEWED_TEXT_TOOL, {"entity_ids": entity_ids, "limit": 4},
+                            reviewed_text=retrieve)
+        state["reviewed_text"] = {"text_release_id": release, "strategy": result["strategy"],
+                                  "coverage_warnings": result["coverage_warnings"],
+                                  "citation_ids": [item["id"] for item in result["citations"]]}
 
     def advance(self, run_id: str, *, clarification: list[str] | None = None) -> dict[str, Any]:
         state = self.get(run_id)
@@ -174,6 +223,8 @@ class ResearchReportWorkflow:
                     state["read_context"] = pinned.dict()
                     state["release_id"] = pinned.core_release_id
                     state["data_kind"] = service.snapshot_kind()
+            if state.get("include_reviewed_text"):
+                self._pin_report_text(state)
             state["candidates"] = []
             state["evidence"] = []
             return self._save(before, state, "gathering")
@@ -200,6 +251,8 @@ class ResearchReportWorkflow:
                             out = self._call(state, audits, name, {"herb_id": hid, "limit": limit})
                             from_entity.extend(item["id"] for item in out.get("citations", []))
                         state["entity_citations"][hid] = list(dict.fromkeys(from_entity))
+                    if state.get("include_reviewed_text"):
+                        self._collect_reviewed_text(state, audits, list(candidates))
             except WorkflowError as exc:
                 state["error"] = str(exc)
                 return self._save(before, state, "failed", tool_audits=audits)
@@ -212,7 +265,13 @@ class ResearchReportWorkflow:
     def _review_hash(state, gate):
         material = ({"question": state["question"], "entities": state["entities"], "evidence": state["evidence"],
                      "entity_citations": state["entity_citations"]} if gate == "scope" else state["report"])
-        return _digest({"material": material, "release_id": state["release_id"], "read_context": state["read_context"]})
+        approval = {"material": material, "release_id": state["release_id"], "read_context": state["read_context"]}
+        if state.get("include_reviewed_text"):
+            appendix = state["reviewed_text"] if gate == "scope" else state["report"]["reviewed_text"]
+            ids = set(appendix["citation_ids"])
+            approval.update(text_release_id=state["text_release_id"], reviewed_text=appendix,
+                            excerpts=[item for item in state["evidence"] if item["id"] in ids])
+        return _digest(approval)
 
     def _checked_approval(self, state, gate):
         approval = state.get(f"{gate}_approval")
@@ -265,6 +324,10 @@ class ResearchReportWorkflow:
         state["report"] = {"title": "科研证据调研报告（草稿）", "claims": checked,
                             "limitations": payload["limitations"], "citation_ids": used,
                             "release_id": state["release_id"], "read_context": state["read_context"], "generated_at": time.time()}
+        if state.get("include_reviewed_text"):
+            appendix = state["reviewed_text"]
+            state["report"]["reviewed_text"] = appendix
+            state["report"]["citation_ids"] = list(dict.fromkeys([*used, *appendix["citation_ids"]]))
         state["report_hash"] = self._review_hash(state, "final")
         return self._save(before, state, "waiting_final_review", required_approval=required_approval)
 

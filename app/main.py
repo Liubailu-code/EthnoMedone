@@ -7,7 +7,7 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException, Header, Query, Request, Depends
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 from app import agent, repository, retrieval, graph, service, entity_resolution, evidence as graph_evidence
 from app.config import ROOT, llm_configured
@@ -34,6 +34,7 @@ class ResearchWorkflowRequest(BaseModel):
     question: str = Field(min_length=2, max_length=2000)
     subjects: list[str] = Field(default_factory=list, max_length=5)
     operation_key: str | None = Field(default=None, max_length=200)
+    include_reviewed_text: StrictBool = False
 
 
 class WorkflowResumeRequest(BaseModel):
@@ -319,14 +320,20 @@ def start_report(body: ResearchWorkflowRequest):
         engine = os.getenv("ETHNOMED_REPORT_ENGINE", "deterministic")
         if engine not in {"deterministic", "langgraph"}:
             raise AuditUnavailable("Invalid ETHNOMED_REPORT_ENGINE configuration")
-        state = report_workflow.start(body.question, subjects=body.subjects, operation_key=body.operation_key, engine=engine)
-        if state["status"] == "planning" and report_workflow.report_engine(state) == "deterministic":
+        state = report_workflow.start(body.question, subjects=body.subjects, operation_key=body.operation_key, engine=engine,
+                                      include_reviewed_text=body.include_reviewed_text)
+        if state["status"] == "planning" and report_workflow.report_engine(state) == "deterministic" and not body.include_reviewed_text:
             return report_workflow.advance(state["run_id"])
         return state
     except WorkflowConflict as exc:
         raise HTTPException(409, str(exc)) from exc
     except WorkflowError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/api/workflows/reports/options")
+def report_options():
+    return {"reviewed_text_enabled": report_workflow.reviewed_text_available()}
 
 
 @app.get("/api/workflows/reports/{run_id}")
@@ -341,6 +348,8 @@ def report_status(run_id: str):
 def resume_report(run_id: str, body: WorkflowResumeRequest):
     try:
         return report_workflow.request_resume(run_id, clarification=body.clarification or None)
+    except hybrid_retrieval.RetrievalUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
     except WorkflowConflict as exc:
         raise HTTPException(409, str(exc)) from exc
     except WorkflowError as exc:

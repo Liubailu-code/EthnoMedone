@@ -18,6 +18,8 @@
 .report-form label .muted{font-size:12px;margin-inline-start:5px}
 .report-form :is(input,textarea,select){max-width:100%;width:100%;min-height:42px;border:1px solid #b9ada0;background:var(--surface,#fffdfa);color:inherit;font:inherit;font-size:15px;padding:9px 11px;margin-bottom:4px}
 .report-form textarea{resize:vertical}
+.report-form .report-option{display:flex;align-items:center;gap:9px;min-height:36px;justify-self:start}
+.report-form .report-option input{width:16px;height:16px;min-height:0;margin:0;accent-color:var(--brand)}
 .report-form>.button{justify-self:start;margin-top:4px}
 .report-form .report-actions{margin-top:0}
 .report-status{align-self:flex-start;font:600 12px/1.5 var(--sans);color:#3c5548;border:1px solid #b5c3b7;background:#ecf1ec;padding:4px 8px;border-radius:3px}

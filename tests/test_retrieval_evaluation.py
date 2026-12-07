@@ -6,7 +6,7 @@ from pydantic import ValidationError
 
 from app import hybrid_retrieval as hybrid
 from app.text_rerank import RerankUnavailable, Reranker, configured_reranker
-from scripts.evaluate_retrieval import Plan, evaluate, score
+from scripts.evaluate_retrieval import Plan, check_split, evaluate, score
 
 A = "chunk:" + "a" * 32
 B = "chunk:" + "b" * 32
@@ -78,8 +78,25 @@ def test_evaluate_keeps_labels_and_release_constant_between_arms():
     assert local["rerank_arm"] == "not_requested"
     assert local["arms"]["hybrid"]["recall_at_k"] == 0
     assert local["arms"]["hybrid_graph"]["recall_at_k"] == 1
+    assert local["arms"]["hybrid"]["judged_fraction_at_k"] == 0
+    assert local["arms"]["hybrid_graph"]["judged_fraction_at_k"] == 1
     full = evaluate(plan, 2, run_search=fake, run_rerank=True)
     assert calls[-1].rerank and not calls[-1].entity_ids
     assert full["arms"]["hybrid_rerank"]["mean_rerank_cost_usd"] is None
     assert full["arms"]["hybrid_rerank"]["known_cost_cases"] == 0
     assert all(arg.limit == 10 and arg.text_release_id == RELEASE for arg in calls)
+
+
+def test_split_check_rejects_word_case_and_full_width_overlap():
+    case = {"id": "dev", "query": "Ｆｉｘｔｕｒｅ  Test", "entity_ids": ["H0000001"],
+            "query_embedding": {"model_revision": "test", "query_vector": [1, 0]}, "judgments": {A: 1}}
+    payload = {"dataset_id": "test", "dataset_kind": "synthetic-smoke", "core_release_id": "core",
+               "evidence_release_id": "evidence", "identity_release_id": "identity", "text_release_id": RELEASE}
+    near = {**case, "id": "holdout", "query": "fixture test"}
+    with pytest.raises(ValidationError, match="duplicate normalized query"):
+        Plan.model_validate({**payload, "cases": [case, near]})
+    dev = Plan.model_validate({**payload, "cases": [case]})
+    held = Plan.model_validate({**payload, "cases": [near]})
+    with pytest.raises(ValueError, match="overlap: holdout"):
+        check_split(held, dev)
+    check_split(Plan.model_validate({**payload, "cases": [{**near, "query": "a different question"}]}), dev)

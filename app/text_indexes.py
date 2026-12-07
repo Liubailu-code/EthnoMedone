@@ -76,7 +76,7 @@ def load_embeddings(path: Path) -> EmbeddingBundle:
     return EmbeddingBundle.model_validate_json(payload)
 
 
-def _index_status(tx):
+def index_status(tx):
     rows = {row["name"]: row.data() for row in tx.run("""SHOW INDEXES
         YIELD name,type,state,labelsOrTypes,properties,options
         WHERE name IN $names RETURN name,type,state,labelsOrTypes,properties,options""", names=list(_INDEXES))}
@@ -100,7 +100,7 @@ def ensure_indexes() -> dict:
     def wait(tx):
         for name in _INDEXES:
             tx.run("CALL db.awaitIndex($name, 30)", name=name).consume()
-        return _index_status(tx)
+        return index_status(tx)
 
     with graph.session() as handle:
         handle.execute_write(schema)
@@ -157,7 +157,7 @@ def import_embeddings(core_release_id: str, bundle: EmbeddingBundle) -> dict:
             raise ValueError("embedding revision already exists with different content")
 
     with graph.session() as handle:
-        states = handle.execute_read(_index_status)
+        states = handle.execute_read(index_status)
         if states[VECTOR] != "ONLINE":
             raise ValueError("vector index is not online; initialize indexes before import")
         handle.execute_write(write)

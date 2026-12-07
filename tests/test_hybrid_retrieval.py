@@ -1,5 +1,7 @@
 import json
 import os
+import subprocess
+import sys
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -122,7 +124,7 @@ def test_live_hybrid_scope_dense_modes_and_historical_citation(tmp_path, monkeyp
 
     from app.model_adapter import AdapterResult
     from app.text_rerank import Reranker
-    from scripts.evaluate_retrieval import Plan, evaluate
+    from scripts.evaluate_retrieval import Plan, evaluate, preflight
 
     class SyntheticReranker:
         def rerank(self, query, documents, *, top_n):
@@ -148,6 +150,35 @@ def test_live_hybrid_scope_dense_modes_and_historical_citation(tmp_path, monkeyp
                                 "text_release_id": release, "cases": [
         {"id": "one", "query": "青石", "entity_ids": body["entity_ids"], "judgments": {first["id"]: 2},
          "query_embedding": {key: body[key] for key in ("model_revision", "query_vector")}}]})
+    assert preflight(plan)["approved_chunks"] == 2
+    from app.config import ROOT
+    plan_path = tmp_path / "plan.json"
+    plan_path.write_text(plan.model_dump_json(), encoding="utf-8")
+    check = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/evaluate_retrieval.py"), str(plan_path), "--check-only"],
+        capture_output=True, text=True, encoding="utf-8", timeout=30,
+    )
+    assert check.returncode == 0, check.stderr
+    audit = json.loads(check.stdout)
+    assert audit["approved_chunks"] == 2 and audit["text_release_id"] == release
+    assert audit["development_overlap_check"] == "not_requested"
+    assert "青石" not in check.stdout
+    invalid = plan.model_dump()
+    invalid["dataset_kind"] = "human-reviewed"
+    with pytest.raises(ValueError, match="private-research-core"):
+        preflight(Plan.model_validate(invalid))
+    invalid["dataset_kind"] = "synthetic-smoke"
+    invalid["cases"][0]["query_embedding"]["model_revision"] = "not-installed"
+    with pytest.raises(ValueError, match="missing matching model"):
+        preflight(Plan.model_validate(invalid))
+    invalid["cases"][0]["query_embedding"]["model_revision"] = model
+    invalid["cases"][0]["judgments"] = {"chunk:" + "0" * 32: 1}
+    with pytest.raises(ValueError, match="outside the approved text release"):
+        preflight(Plan.model_validate(invalid))
+    invalid["cases"][0]["judgments"] = {first["id"]: 2}
+    invalid["cases"][0]["entity_ids"] = ["H9999999"]
+    with pytest.raises(ValueError, match="unknown entity"):
+        preflight(Plan.model_validate(invalid))
     report = evaluate(plan, 1, run_rerank=True, reranker=reranker)
     assert set(report["arms"]) == {"lexical", "vector", "hybrid", "hybrid_graph", "hybrid_rerank"}
     assert report["arms"]["vector"]["recall_at_k"] == 0

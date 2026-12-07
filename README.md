@@ -109,7 +109,7 @@ The application is published on `http://127.0.0.1:8000`. For the companion Postg
 | `GET /api/evidence/{id}` | Read a validated evidence record |
 | `POST /api/workflows/reports` | Start a recoverable research-report workflow |
 | `POST /api/workflows/reports/{run_id}/resume` | Supply clarification and resume a waiting run |
-| `POST /api/workflows/reports/{run_id}/scope-approval` | Approve the proposed research scope |
+| `POST /api/workflows/reports/{run_id}/scope-approval` | Approve a content-hash-bound research scope |
 | `POST /api/workflows/reports/{run_id}/final-approval` | Approve a content-hash-bound report draft |
 | `GET /api/workflows/{run_id}/events/stream` | Replay workflow events as SSE |
 | `POST /api/workflows/ingest/stage` | Stage a relative path in an explicitly configured local corpus root; returns a summary only |
@@ -140,10 +140,10 @@ state = workflow.start(
     "比较两个候选药材的成分与靶点证据",
     subjects=["H0003668", "H0001115"],
 )
-state = workflow.advance(state["run_id"], clarification=state["subjects"])
+state = workflow.advance(state["run_id"])
 ```
 
-Workflow states are explicit: `waiting_input`, `waiting_scope_review`, `waiting_final_review`, `completed`, `rejected`, and `failed`. Approval records are bound to the release id and content hash so an edited draft cannot reuse an old approval.
+Before its first graph query the report saves the core, evidence, and identity releases. It then uses the saved versions across clarification and resume. Each approval endpoint requires `reviewer` and `content_hash`: send the `scope_hash` or `report_hash` returned by the workflow. Stale or already decided approvals return `409`; missing or malformed hashes return `422`. Approval, checkpoint, and replay event commit together. Checkpoints created before this change remain readable but cannot advance; use a new `operation_key` (CLI: `--operation-key`) to start a replacement run.
 
 ### Optional PostgreSQL Report Storage
 

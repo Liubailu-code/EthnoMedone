@@ -50,6 +50,10 @@ class AuditUnavailable(RuntimeError):
     """The configured audit backend could not be reached."""
 
 
+class AuditConflict(RuntimeError):
+    """The expected workflow checkpoint or decision is no longer current."""
+
+
 class AuditStore:
     def __init__(self, path: str | Path | None = None, *, database_url: str | None = None):
         if path is not None and database_url is not None:
@@ -166,6 +170,38 @@ class AuditStore:
             if event is not None:
                 self._append_event(db, run_id, *event)
 
+    def transition_report(self, before: dict, after: dict, *, approval: dict | None = None,
+                          required_approval: dict | None = None, tool_audits=()) -> None:
+        """Commit state and its side effects only if the exact prior checkpoint matches."""
+        run_id = before["run_id"]
+        with self._transaction(write=True) as db:
+            cursor = self._execute(db, """UPDATE workflow_runs
+                SET state_json=?,status=?,release_id=?,updated_at=?
+                WHERE run_id=? AND workflow='research_report' AND state_json=?""",
+                (_json(after), after["status"], after["release_id"], time.time(), run_id, _json(before)))
+            if cursor.rowcount != 1:
+                raise AuditConflict("Report checkpoint changed; reload the run")
+            if required_approval:
+                actual = self._execute(db, """SELECT decision,content_hash,release_id,reviewer FROM approvals
+                    WHERE run_id=? AND gate=?""", (run_id, required_approval["gate"])).fetchone()
+                expected = {key: required_approval[key] for key in ("decision", "content_hash", "release_id", "reviewer")}
+                if actual is None or dict(actual) != expected:
+                    raise AuditConflict("Report approval record is missing or changed")
+            if approval:
+                inserted = self._execute(db, """INSERT INTO approvals
+                    (run_id,gate,decision,content_hash,release_id,reviewer,created_at)
+                    VALUES (?,?,?,?,?,?,?) ON CONFLICT (run_id,gate) DO NOTHING""",
+                    (run_id, approval["gate"], approval["decision"], approval["content_hash"],
+                     approval["release_id"], approval["reviewer"], time.time()))
+                if inserted.rowcount != 1:
+                    raise AuditConflict("Report approval was already recorded")
+            for audit in tool_audits:
+                self._insert_tool(db, run_id, *audit)
+            details = {"status": after["status"]}
+            if approval:
+                details.update(gate=approval["gate"], decision=approval["decision"])
+            self._append_event(db, run_id, "state_changed", details)
+
     def _append_event(self, db, run_id: str, event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
         # Serialize writers for this run before allocating the next replay sequence.
         lock_query = ("SELECT run_id FROM workflow_runs WHERE run_id=? FOR UPDATE" if self._database_url is not None
@@ -193,13 +229,16 @@ class AuditStore:
                  "payload": json.loads(row["payload_json"]), "created_at": row["created_at"]} for row in rows]
 
     def record_tool(self, run_id: str, name: str, arguments: dict[str, Any], summary: dict[str, Any], elapsed_ms: float) -> None:
+        with self._transaction(write=True) as db:
+            self._insert_tool(db, run_id, name, arguments, summary, elapsed_ms)
+
+    def _insert_tool(self, db, run_id, name, arguments, summary, elapsed_ms):
         bounded = {"keys": sorted(summary), "citation_count": len(summary.get("citations", [])),
                    "status": summary.get("status")}
-        with self._transaction(write=True) as db:
-            self._execute(db, """
-                INSERT INTO tool_audit(run_id,tool_name,arguments_json,result_summary_json,elapsed_ms,created_at)
-                VALUES(?,?,?,?,?,?)
-            """, (run_id, name, _json(arguments), _json(bounded), elapsed_ms, time.time()))
+        self._execute(db, """
+            INSERT INTO tool_audit(run_id,tool_name,arguments_json,result_summary_json,elapsed_ms,created_at)
+            VALUES(?,?,?,?,?,?)
+        """, (run_id, name, _json(arguments), _json(bounded), elapsed_ms, time.time()))
 
     def approve(self, *, run_id: str, gate: str, decision: str, content: Any,
                 release_id: str, reviewer: str) -> dict[str, Any]:

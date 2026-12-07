@@ -1,11 +1,13 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
 
 from app.audit import AuditStore, AuditUnavailable
-from app.workflows import IngestionWorkflow, ResearchReportWorkflow, WorkflowError
+from app.workflows import IngestionWorkflow, ResearchReportWorkflow, WorkflowConflict, WorkflowError
 
 
 @pytest.fixture(params=["sqlite", "postgresql"])
@@ -99,6 +101,189 @@ def test_state_and_event_commit_together(store_factory, monkeypatch):
         store.update_run(run_id, {"status": "failed"}, status="failed", event=("failed", {}))
     assert store.get_run(run_id)["state"] == state
     assert [e["type"] for e in store.replay_events(run_id)] == ["workflow_started"]
+
+
+@pytest.fixture
+def report_tools(monkeypatch):
+    from app import service, tools
+    from app.read_context import ReadContext
+
+    fixture = {"current": ReadContext("core-1", "evidence-1", "identity-1"), "requests": []}
+
+    @contextmanager
+    def scope(requested=None):
+        fixture["requests"].append(requested)
+        yield ReadContext(**requested) if requested else fixture["current"]
+
+    def execute(name, arguments):
+        if name == "search_herbs":
+            if arguments["query"] == "ambiguous":
+                return {"items": [{"id": "HA"}, {"id": "HB"}], "resolution": "ambiguous"}
+            return {"items": [{"id": arguments["query"]}]}
+        if name == "get_compounds":
+            return {"citations": [{"id": "doc:" + arguments["herb_id"], "text": "Synthetic evidence"}]}
+        assert name == "get_targets"
+        return {"citations": []}
+
+    monkeypatch.setenv("ETHNOMED_BACKEND", "neo4j")
+    monkeypatch.setattr(service, "request_scope", scope)
+    monkeypatch.setattr(tools, "execute", execute)
+    return fixture
+
+
+def test_report_keeps_graph_context_and_entity_citations_on_resume(store_factory, report_tools, monkeypatch):
+    from app import service
+    from app.read_context import ReadContext
+
+    workflow = ResearchReportWorkflow(store_factory())
+    run_id = workflow.start("Research evidence", subjects=["ambiguous"])["run_id"]
+    pinned = workflow.advance(run_id)["read_context"]
+    assert workflow.advance(run_id)["status"] == "waiting_input"
+    report_tools["current"] = ReadContext("core-2", "evidence-2", "identity-2")
+
+    workflow = ResearchReportWorkflow(store_factory())
+    assert workflow.advance(run_id, clarification=["HA", "HB"])["candidates"] == []
+    scope = workflow.advance(run_id)
+    assert scope["status"] == "waiting_scope_review"
+    assert scope["release_id"] == "core-1"
+    assert scope["read_context"] == pinned
+    assert report_tools["requests"] == [None, pinned, pinned]
+
+    def unavailable(*args):
+        pytest.fail("reviewed material should not re-read the graph")
+
+    monkeypatch.setattr(service, "request_scope", unavailable)
+    workflow.approve_scope(run_id, reviewer="scope reviewer", content_hash=scope["scope_hash"])
+    draft = ResearchReportWorkflow(store_factory()).resume(run_id)
+    assert draft["status"] == "waiting_final_review"
+    assert draft["report"]["read_context"] == pinned
+    assert [claim["citation_ids"] for claim in draft["report"]["claims"]] == [["doc:HA"], ["doc:HB"]]
+    workflow.approve_final(run_id, reviewer="final reviewer", content_hash=draft["report_hash"])
+    assert ResearchReportWorkflow(store_factory()).resume(run_id)["status"] == "completed"
+
+
+def test_report_approval_race_and_rollback(store_factory, report_tools, monkeypatch):
+    store = store_factory()
+    workflow = ResearchReportWorkflow(store)
+    run_id = workflow.start("Research evidence", subjects=["HA"])["run_id"]
+    gathering = workflow.advance(run_id)
+    append = store._append_event
+
+    def fail_after_insert(*args):
+        append(*args)
+        raise RuntimeError("injected event failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_append_event", fail_after_insert)
+        with pytest.raises(RuntimeError, match="injected"):
+            workflow.advance(run_id)
+    assert store.get_run(run_id)["state"] == gathering
+    scope = workflow.advance(run_id)
+    digest = scope["scope_hash"]
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_append_event", fail_after_insert)
+        with pytest.raises(RuntimeError, match="injected"):
+            workflow.approve_scope(run_id, reviewer="failed", content_hash=digest)
+    assert store.get_run(run_id)["state"] == scope
+
+    barrier = Barrier(2, timeout=15)
+
+    def decide(decision):
+        contender = ResearchReportWorkflow(store_factory())
+        transition = contender.store.transition_report
+
+        def simultaneous_transition(*args, **kwargs):
+            barrier.wait()
+            return transition(*args, **kwargs)
+
+        contender.store.transition_report = simultaneous_transition
+        try:
+            if decision == "approved":
+                return contender.approve_scope(run_id, reviewer=decision, content_hash=digest)
+            return contender.reject_scope(run_id, reviewer=decision, content_hash=digest, reason="out of scope")
+        except WorkflowConflict:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        winners = [state for state in pool.map(decide, ["approved", "rejected"]) if state]
+    assert len(winners) == 1
+    winner = winners[0]
+    with store._transaction() as db:
+        approvals = store._execute(db, "SELECT reviewer FROM approvals WHERE run_id=?", (run_id,)).fetchall()
+        audits = store._execute(db, "SELECT tool_name FROM tool_audit WHERE run_id=?", (run_id,)).fetchall()
+    assert [row["reviewer"] for row in approvals] == [winner["scope_approval"]["reviewer"]]
+    assert sorted(row["tool_name"] for row in audits) == ["get_compounds", "get_targets", "search_herbs"]
+    events = store.replay_events(run_id)
+    assert [event["sequence"] for event in events] == [1, 2, 3, 4]
+    assert events[-1]["payload"]["decision"] == winner["scope_approval"]["decision"]
+    assert store.get_run(run_id)["state"] == winner
+
+
+def test_report_api_requires_current_hash_and_checks_approval_row(store_factory, report_tools, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+
+    store = store_factory()
+    workflow = ResearchReportWorkflow(store)
+    monkeypatch.setattr(main, "report_workflow", workflow)
+    client = TestClient(main.app)
+    request = {"question": "Research evidence", "subjects": ["HA"], "operation_key": "report-demo"}
+    run_id = client.post("/api/workflows/reports", json=request).json()["run_id"]
+    url = f"/api/workflows/reports/{run_id}"
+    scope = client.post(f"{url}/resume", json={}).json()
+    assert scope["status"] == "waiting_scope_review"
+    route = f"{url}/scope-approval"
+    assert client.post(route, json={"reviewer": "reviewer"}).status_code == 422
+    assert client.post(route, json={"reviewer": "reviewer", "content_hash": "0" * 64}).status_code == 409
+    assert client.post(route, json={"reviewer": "reviewer", "content_hash": scope["scope_hash"]}).status_code == 200
+    assert client.post(route, json={"reviewer": "reviewer", "content_hash": scope["scope_hash"]}).status_code == 409
+    draft = client.post(f"{url}/resume", json={}).json()
+    assert draft["status"] == "waiting_final_review"
+    final_route = f"{url}/final-approval"
+    assert client.post(final_route, json={"reviewer": "reviewer"}).status_code == 422
+    assert client.post(final_route, json={"reviewer": "reviewer", "content_hash": draft["report_hash"]}).status_code == 200
+
+    with store._transaction(write=True) as db:
+        store._execute(db, "UPDATE approvals SET content_hash=? WHERE run_id=? AND gate=?", ("0" * 64, run_id, "final"))
+    assert client.post(f"{url}/resume", json={}).status_code == 409
+    assert workflow.get(run_id)["status"] == "approved_final"
+
+
+def test_historical_report_can_be_read_but_not_reapproved(tmp_path):
+    store = AuditStore(tmp_path / "audit.sqlite")
+    state = {"run_id": "old-report", "status": "waiting_scope_review"}
+    store.create_run(run_id="old-report", operation_key="old", workflow="research_report", state=state)
+    workflow = ResearchReportWorkflow(store)
+    assert workflow.get("old-report") == state
+    with pytest.raises(WorkflowConflict, match="read-only"):
+        workflow.approve_scope("old-report", reviewer="reviewer", content_hash="0" * 64)
+
+
+@pytest.mark.skipif(os.getenv("ETHNOMED_GRAPH_TESTS") != "1", reason="Requires isolated synthetic Neo4j")
+def test_report_resume_with_real_neo4j_release_change(monkeypatch, tmp_path):
+    from app import service
+    from scripts.synthetic_demo import generate, install
+
+    monkeypatch.setenv("ETHNOMED_BACKEND", "neo4j")
+    fixture = tmp_path / "synthetic"
+    v1, v2 = generate(fixture)
+    install(fixture)
+    path = tmp_path / "audit.sqlite"
+    workflow = ResearchReportWorkflow(AuditStore(path))
+    with service.request_scope(v1):
+        run_id = workflow.start("Research evidence", subjects=["H0000001", "H0000002"])["run_id"]
+    with service.request_scope() as active:
+        assert active.dict() == v2
+    assert workflow.advance(run_id)["status"] == "gathering"
+    workflow = ResearchReportWorkflow(AuditStore(path))
+    scope = workflow.advance(run_id)
+    assert scope["read_context"] == v1
+    workflow.approve_scope(run_id, reviewer="reviewer", content_hash=scope["scope_hash"])
+    draft = workflow.resume(run_id)["report"]
+    assert draft["read_context"] == v1
+    assert len(set(draft["citation_ids"])) == 2
+    for citation_id in draft["citation_ids"]:
+        assert service.get_evidence(citation_id) is not None
 
 
 def test_invalid_postgres_configuration_does_not_fall_back(monkeypatch, tmp_path):

@@ -15,7 +15,7 @@ from app.audit import AuditStore, AuditUnavailable
 from app.corpus import SOURCE_SUFFIXES
 from app.interactive_agent import InteractiveResearchAgent
 from app import hybrid_retrieval
-from app.workflows import IngestionWorkflow, ResearchReportWorkflow, WorkflowError
+from app.workflows import IngestionWorkflow, ResearchReportWorkflow, WorkflowConflict, WorkflowError
 
 
 class AskRequest(BaseModel):
@@ -46,6 +46,12 @@ class ApprovalRequest(BaseModel):
     reviewer: str = Field(min_length=1, max_length=120)
     content_hash: str | None = Field(default=None, max_length=128)
     reason: str | None = Field(default=None, max_length=500)
+
+
+class ReportApprovalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reviewer: str = Field(min_length=1, max_length=120)
+    content_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 audit_store = AuditStore.from_env()
@@ -307,7 +313,9 @@ def research(body: ResearchRequest):
 def start_report(body: ResearchWorkflowRequest):
     try:
         state = report_workflow.start(body.question, subjects=body.subjects, operation_key=body.operation_key)
-        return report_workflow.advance(state["run_id"], clarification=body.subjects or None)
+        return report_workflow.advance(state["run_id"]) if state["status"] == "planning" else state
+    except WorkflowConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     except WorkflowError as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -324,22 +332,28 @@ def report_status(run_id: str):
 def resume_report(run_id: str, body: WorkflowResumeRequest):
     try:
         return report_workflow.resume(run_id, clarification=body.clarification or None)
+    except WorkflowConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     except WorkflowError as exc:
         raise HTTPException(422, str(exc)) from exc
 
 
 @app.post("/api/workflows/reports/{run_id}/scope-approval")
-def approve_report_scope(run_id: str, body: ApprovalRequest):
+def approve_report_scope(run_id: str, body: ReportApprovalRequest):
     try:
         return report_workflow.approve_scope(run_id, reviewer=body.reviewer, content_hash=body.content_hash)
+    except WorkflowConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     except WorkflowError as exc:
         raise HTTPException(422, str(exc)) from exc
 
 
 @app.post("/api/workflows/reports/{run_id}/final-approval")
-def approve_report_final(run_id: str, body: ApprovalRequest):
+def approve_report_final(run_id: str, body: ReportApprovalRequest):
     try:
         return report_workflow.approve_final(run_id, reviewer=body.reviewer, content_hash=body.content_hash)
+    except WorkflowConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     except WorkflowError as exc:
         raise HTTPException(422, str(exc)) from exc
 

@@ -14,14 +14,17 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("question")
     parser.add_argument("subjects", nargs="*")
-    parser.add_argument("--resume", metavar="RUN_ID")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--resume", metavar="RUN_ID")
+    mode.add_argument("--operation-key", help="Use a new key to start a new report for a previously submitted question")
     args = parser.parse_args()
     workflow = ResearchReportWorkflow()
     if args.resume:
         result = workflow.resume(args.resume, clarification=args.subjects or None)
     else:
-        result = workflow.start(args.question, subjects=args.subjects)
-        result = workflow.advance(result["run_id"], clarification=args.subjects or None)
+        result = workflow.start(args.question, subjects=args.subjects, operation_key=args.operation_key)
+        if result["status"] == "planning":
+            result = workflow.advance(result["run_id"])
     print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
     return 0
 

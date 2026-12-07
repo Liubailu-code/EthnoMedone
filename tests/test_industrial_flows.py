@@ -129,6 +129,7 @@ def test_model_adapter_cost_budget_is_hard_and_does_not_record_overage():
 def test_report_workflow_is_idempotent_and_two_gate(monkeypatch, tmp_path):
     from app import service, tools
 
+    monkeypatch.setenv("ETHNOMED_BACKEND", "sqlite-baseline")
     monkeypatch.setattr(service, "request_scope", lambda *args, **kwargs: nullcontext())
 
     def execute(name, arguments):
@@ -150,11 +151,11 @@ def test_report_workflow_is_idempotent_and_two_gate(monkeypatch, tmp_path):
     assert state["status"] == "gathering"
     state = workflow.advance(first["run_id"])
     assert state["status"] == "waiting_scope_review"
-    state = workflow.approve_scope(first["run_id"], reviewer="reviewer")
+    state = workflow.approve_scope(first["run_id"], reviewer="reviewer", content_hash=state["scope_hash"])
     assert state["status"] == "approved_scope"
     state = workflow.advance(first["run_id"])
     assert state["status"] == "waiting_final_review"
-    state = workflow.approve_final(first["run_id"], reviewer="reviewer")
+    state = workflow.approve_final(first["run_id"], reviewer="reviewer", content_hash=state["report_hash"])
     assert state["status"] == "approved_final"
     assert workflow.advance(first["run_id"])["status"] == "completed"
     assert len(store.replay_events(first["run_id"])) >= 5

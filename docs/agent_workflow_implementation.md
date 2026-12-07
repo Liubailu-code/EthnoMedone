@@ -7,7 +7,7 @@
 - `app/model_adapter.py`：OpenAI-compatible Chat/Embedding/Rerank 统一适配器；并发、超时、指数退避、429/5xx 熔断、Token/费用预算；失败不会静默切换，离线结果必须显式标记 `degraded`。
 - `app/guards.py`：临床/注入输入拦截，固定工具输出的引用存在性、数值/比较符号和合规核验；外部文献只能作为有界 JSON 数据块进入提示词。
 - `app/interactive_agent.py`：受控多轮 Agent，复用 `tools.py` 白名单和固定 `ReadContext`；支持 `offline`、`llm`、显式降级的 `auto` 三种模式。
-- `app/workflows.py`：`ResearchReportWorkflow` 的歧义确认、并行固定工具调用、范围审批、报告终审、内容哈希和幂等 `operation_key`；`IngestionWorkflow` 的 JSON/Markdown 语义/标题切片、失败隔离和审核队列。
+- `app/workflows.py`：`ResearchReportWorkflow` 的歧义确认、固定工具调用、范围审批、报告终审、内容哈希和幂等 `operation_key`；`IngestionWorkflow` 的 JSON/Markdown 语义/标题切片、失败隔离和审核队列。
 - `app/audit.py`：报告状态、审批、工具摘要与 SSE 回放支持显式配置 PostgreSQL；包含版本化迁移、并发幂等创建、按任务递增事件序号和状态/事件同事务写入。默认本地 SQLite 审计文件保持离线可用。报告状态可包含用户问题与证据片段，应用数据库应限制访问；原始语料文件和密钥不进入数据库迁移，入库切片留在本地 staging。
 - `app/mcp_server.py`：只读 MCP facade；可选安装 FastMCP 后以 `stdio` 暴露同一工具注册表，不接受任意 Cypher/SQL。
 - `compose.dev.yaml`、`scripts/dev_stack.ps1`：PostgreSQL 默认服务，`full` profile 提供固定版本的 Langfuse Web/Worker、ClickHouse、Redis、MinIO 与可选 Neo4j；应用审计库和 Langfuse 使用不同 PostgreSQL 数据库，不挂载研究数据目录。`dev_stack.ps1 -Action Up -Full` 先校验 Compose 插值，再使用 `--wait` 等待健康门禁。
@@ -20,11 +20,14 @@
 - `scripts/evaluate_retrieval.py`：固定人工标注与发布版本，对比词法、向量、纯 RRF 和带图约束 RRF；另有需授权的重排组。在隔离 Neo4j 上用合成标注和模拟重排验证了五组口径，不作为真实语料独立评估。
 - 独立评估预检：`--check-only` 不调用模型，校验版本、索引、已审核片段和向量一致性；`--development-plan` 可检测规范化后的完全重复查询，正式报告附前 K 标注覆盖率。当前本地暂存只发现合成包，未发现真实发布审核包或独立标注集，未生成真实评估分数。
 - Phase 1 结构工具：`resolve_entity`、`get_entity_profile`、`compare_many_herbs`、`summarize_herb_targets` 已接入 Neo4j 工具注册表，保持 SQLite 基线及原双药比较契约不变。共同成分要求每味药材分别满足精确来源筛选；靶点和来源统计按图中的成分—靶点关系去重，不计实验次数。数值筛选要求指定活性类型，只接受带 `=` 且有正值 `standard_value_nM` 的记录，不把 `<`、`>` 或缺失值当精确值。两项聚合结果使用可回读的版本化查询凭据，不冒充来源台账记录。
+- Phase 3 报告持久化：首次查图前保存核心、证据和解析版本，澄清及进程重开后继续按旧版本读取；已审批材料的生成与归档不再重新查图。范围审批绑定问题、候选与证据，终审绑定报告草稿；两处都绑定完整读取版本。每条陈述只引用该实体查询返回的证据。审批调用必须提供当前内容哈希；相同检查点上的竞争决定只允许一次提交，审批、工具摘要、状态与事件按相应节点同事务写入。旧检查点仅供读取，用新的 `operation_key` 重新开始。
 
 ## 验收边界
 
 `python -m pytest -q` 覆盖原有图/服务回归和 Agent/Workflow 离线契约。设置 `ETHNOMED_TEST_POSTGRES_URL` 后，`python -m pytest -q tests/test_audit.py` 会在指定测试库中创建临时 schema，验证双后端事务回滚、并发事件编号、重新打开后的状态/审批回读和 API 回放。2026-12-06 在隔离 PostgreSQL 17 上运行全量测试：52 通过、3 跳过；GitHub Actions 另配置 PostgreSQL 16 测试。
 
 当前持久化仍由确定性 runner 使用，不等同于 LangGraph Checkpointer、异步 worker 或故障后自动接管。启用 PostgreSQL 不会自动迁移本地 SQLite 历史，不影响 Neo4j 数据后端。当前工作区未安装 Docker Desktop，因此本机未宣称 Compose/Langfuse 实跑通过；安装 Docker 后使用 `scripts/dev_stack.ps1 -Action Up -Full` 完成联合健康验收。FastMCP 客户端和真实模型仍需独立联调。
+
+2026-12-07 用隔离 PostgreSQL 17 和 Neo4j 5.26.34 合成图运行全量测试，验证并发审批、故障回滚、审计记录被改动时拒绝推进，以及发布切换后续跑和引用回读。未提交检查点的只读工具查询可能在重试时执行多次，但不会产生重复的已提交审计记录。
 
 Phase 1 图聚合、文本发布、CJK 全文与余弦向量索引，以及 Phase 2 检索 API，均在隔离的本地 Neo4j 5.26.34 Community 合成数据上验证。已验证实体和版本隔离、精确与 ANN 分支、覆盖警告和引用回读。本地语料暂存已对 27 份 JSON 和 35 份 Markdown 做只读格式核对，未落盘真实语料片段。未修改真实图谱或原始语料。真实内容审核、自动实体链接建议、真实模型向量和检索消融仍待实施。

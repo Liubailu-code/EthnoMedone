@@ -18,10 +18,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import graph, hybrid_retrieval as hybrid
 from app.config import ROOT
 from app.corpus import sha256
+from app.evaluation_snapshot import check_text_snapshot, known_entities
 from app.guards import inspect_input
 from app.read_context import resolve
-from app.text_indexes import index_status
-from app.text_release import resolve_text
 
 VersionId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 ChunkId = Annotated[str, StringConstraints(pattern=r"^chunk:[0-9a-f]{32}$")]
@@ -71,23 +70,6 @@ def check_split(plan: Plan, development: Plan) -> None:
         raise ValueError(f"development and evaluation queries overlap: {', '.join(overlaps)}")
 
 
-_CHUNKS = """MATCH (c:Chunk {release_id:$release})-[:FROM_DOCUMENT]->(d:Document {release_id:$release})
-    WHERE c.review_status='approved' AND c.safety_class='research' AND d.review_status='approved'
-    OPTIONAL MATCH (e:ChunkEmbedding {release_id:$release,model_revision:$model,chunk_id:c.id})
-    RETURN c.id AS id,c.content_hash AS hash,c:PublishedTextChunk AS indexed,
-        e.content_hash AS embedding_hash,e.dimensions AS dimensions,size(e.embedding) AS vector_size
-    LIMIT $bound"""
-_ENTITIES = """UNWIND $ids AS id
-    CALL (id) {
-        MATCH (n:Herb {release_id:$core,id:id}) RETURN n.id AS known
-        UNION ALL
-        MATCH (n:Compound {release_id:$core,id:id}) RETURN n.id AS known
-        UNION ALL
-        MATCH (n:Target {release_id:$core,id:id}) RETURN n.id AS known
-    }
-    RETURN known"""
-
-
 def preflight(plan: Plan) -> dict:
     """Check frozen versions and labels before scoring, without reading excerpts."""
     requested = plan.model_dump(include={"core_release_id", "evidence_release_id", "identity_release_id"})
@@ -100,22 +82,10 @@ def preflight(plan: Plan) -> dict:
         expected_kind = "synthetic" if plan.dataset_kind == "synthetic-smoke" else "private-research-core"
         if core.get("data_kind") != expected_kind:
             raise ValueError(f"dataset_kind requires a {expected_kind} core release")
-        text = resolve_text(tx, pinned.core_release_id, plan.text_release_id)
-        states = index_status(tx)
-        if any(state != "ONLINE" for state in states.values()):
-            raise ValueError("text and vector indexes must be online")
-        rows = list(tx.run(_CHUNKS, release=plan.text_release_id, model=model, bound=hybrid.MAX_SCOPE + 1))
-        chunks = {row["id"] for row in rows}
-        if (not chunks or len(rows) != len(chunks) or len(chunks) > hybrid.MAX_SCOPE
-                or len(chunks) != json.loads(text["counts_json"])["chunks"]):
-            raise ValueError("approved chunk count does not match the text snapshot or retrieval budget")
-        if any(not row["indexed"] for row in rows):
-            raise ValueError("approved text release needs full-text backfill")
-        if any(row["embedding_hash"] != row["hash"] or row["dimensions"] != dimensions
-               or row["vector_size"] != dimensions for row in rows):
-            raise ValueError("approved chunks are missing matching model vectors or content hashes")
+        chunks, metadata = check_text_snapshot(tx, core=pinned.core_release_id, release=plan.text_release_id,
+                                               model=model, dimensions=dimensions)
         wanted = {entity for case in plan.cases for entity in case.entity_ids}
-        known = {row["known"] for row in tx.run(_ENTITIES, ids=sorted(wanted), core=pinned.core_release_id)}
+        known = known_entities(tx, pinned.core_release_id, wanted)
         for case in plan.cases:
             if not inspect_input(case.query).allowed:
                 raise ValueError(f"case {case.id}: query not eligible for ranked retrieval")
@@ -123,16 +93,13 @@ def preflight(plan: Plan) -> dict:
                 raise ValueError(f"case {case.id}: judgments contain chunks outside the approved text release")
             if not set(case.entity_ids) <= known:
                 raise ValueError(f"case {case.id}: unknown entity in the pinned core")
-        return {"core_data_kind": expected_kind, "projection_sha256": text["projection_sha256"],
-                "text_release_id": plan.text_release_id, "approved_chunks": len(chunks),
-                "cases": len(plan.cases), "entity_count": len(known), "model_revision": model,
-                "embedding_dimensions": dimensions, "indexes": states}
+        return {"core_data_kind": expected_kind, **metadata, "cases": len(plan.cases), "entity_count": len(known)}
 
     with graph.session() as handle:
         return handle.execute_read(check)
 
 
-def score(ids: list[str], judgments: dict[str, int], k: int) -> dict:
+def score(ids: list[str], judgments: dict[str, int], k: int, *, ndcg_k: int = 10) -> dict:
     unique = list(dict.fromkeys(ids))
     relevant = {chunk for chunk, grade in judgments.items() if grade > 0}
 
@@ -141,8 +108,8 @@ def score(ids: list[str], judgments: dict[str, int], k: int) -> dict:
 
     return {
         "recall_at_k": len(relevant.intersection(unique[:k])) / len(relevant),
-        "ndcg_at_10": dcg([judgments.get(chunk, 0) for chunk in unique[:10]])
-        / dcg(sorted(judgments.values(), reverse=True)[:10]),
+        f"ndcg_at_{ndcg_k}": dcg([judgments.get(chunk, 0) for chunk in unique[:ndcg_k]])
+        / dcg(sorted(judgments.values(), reverse=True)[:ndcg_k]),
         "mrr_at_k": next((1 / rank for rank, chunk in enumerate(unique[:k], 1) if chunk in relevant), 0.0),
     }
 

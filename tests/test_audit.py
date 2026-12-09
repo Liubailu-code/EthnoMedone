@@ -1,8 +1,7 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from threading import Barrier
-from urllib.parse import parse_qsl, quote, urlencode, urlsplit
+from threading import Barrier, Event
 from uuid import uuid4
 
 import pytest
@@ -11,34 +10,21 @@ from app.audit import AuditStore, AuditUnavailable
 from app.workflows import IngestionWorkflow, ResearchReportWorkflow, WorkflowConflict, WorkflowError
 
 
-@pytest.fixture(params=["sqlite", "postgresql"])
-def store_factory(request, tmp_path, monkeypatch):
-    db_path = tmp_path / "audit.sqlite"
-    if request.param == "sqlite":
-        monkeypatch.delenv("ETHNOMED_AUDIT_DATABASE_URL", raising=False)
-        monkeypatch.setenv("ETHNOMED_AUDIT_DB", str(db_path))
-        yield AuditStore.from_env
-        return
+def test_research_refusal_persists_summary_in_configured_backend(store_factory, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
 
-    url = os.getenv("ETHNOMED_TEST_POSTGRES_URL")
-    if not url:
-        pytest.skip("requires an isolated PostgreSQL test database")
-    import psycopg
-    from psycopg import sql
-
-    schema = f"audit_test_{uuid4().hex}"
-    with psycopg.connect(url, autocommit=True) as db:
-        db.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
-        try:
-            parsed = urlsplit(url)
-            options = dict(parse_qsl(parsed.query, keep_blank_values=True))
-            options["options"] = f"{options.get('options', '')} -c search_path={schema}".strip()
-            scoped_dsn = parsed._replace(query=urlencode(options, quote_via=quote)).geturl()
-            monkeypatch.setenv("ETHNOMED_AUDIT_DB", str(db_path))
-            yield lambda: AuditStore(database_url=scoped_dsn)
-            assert not db_path.exists()
-        finally:
-            db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+    store = store_factory()
+    monkeypatch.setattr(main, "audit_store", store)
+    query = "What dosage should I take? private-research-marker"
+    client = TestClient(main.app)
+    result = client.post("/api/research", json={"question": query, "mode": "llm"}).json()
+    row = store.get_run(result["run_id"])
+    assert row["status"] == "refused" and row["workflow"] == "interactive_research"
+    assert row["state"]["guard"] == {"category": "clinical", "reason": "input_blocked"}
+    assert row["state"]["usage"]["model_calls"] == 0
+    assert query not in str(row) and "answer" not in row["state"]
+    assert store.replay_events(result["run_id"])[0]["payload"] == {"status": "refused"}
 
 
 def test_checkpoint_approval_and_events_survive_new_store(store_factory):
@@ -291,6 +277,8 @@ def test_historical_report_can_be_read_but_not_reapproved(tmp_path):
     assert workflow.get("old-report") == state
     with pytest.raises(WorkflowConflict, match="read-only"):
         workflow.approve_scope("old-report", reviewer="reviewer", content_hash="0" * 64)
+    with pytest.raises(WorkflowConflict, match="read-only"):
+        workflow.cancel("old-report")
 
 
 def test_report_worker_does_not_fall_back_to_sqlite(monkeypatch, tmp_path):
@@ -378,7 +366,125 @@ def test_langgraph_worker_recovers_and_respects_human_gates(store_factory, repor
         assert store._execute(db, "SELECT count(*) AS count FROM tool_audit WHERE run_id=?", (run_id,)).fetchone()["count"] == 7
 
 
-def test_worker_cli_resumes_across_processes(store_factory, monkeypatch, tmp_path):
+def test_llm_report_worker_requires_committed_consent_and_valid_selection(store_factory, report_tools, monkeypatch):
+    import json
+    import httpx
+    from fastapi.testclient import TestClient
+    from app import hybrid_retrieval, main, report_draft, tools
+    from app.corpus import sha256
+    from app.model_adapter import ModelAdapter
+    from app.report_worker import open_worker
+
+    store = store_factory()
+    if store.backend != "postgresql":
+        pytest.skip("LangGraph worker requires PostgreSQL")
+    pytest.importorskip("langgraph.checkpoint.postgres")
+    workflow = ResearchReportWorkflow(store)
+    monkeypatch.setattr(main, "audit_store", store)
+    monkeypatch.setattr(main, "report_workflow", workflow)
+    for key, value in {"ETHNOMED_REPORT_ENGINE": "langgraph", "ETHNOMED_TEXT_RETRIEVAL": "1",
+                       "LLM_BASE_URL": "https://fixture.invalid/v1", "LLM_MODEL": "fixture-draft",
+                       "LLM_API_KEY": "synthetic-draft-secret"}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv("ETHNOMED_REPORT_DRAFT_SHARING", raising=False)
+    base = "/api/workflows/reports"
+    body = {"question": "Research evidence", "subjects": ["H0000001"], "draft_mode": "llm", "include_reviewed_text": True}
+    client = TestClient(main.app)
+    assert not client.get(f"{base}/options").json()["llm_draft_enabled"]
+    assert client.post(base, json=body).status_code == 503
+    monkeypatch.setenv("ETHNOMED_REPORT_DRAFT_SHARING", "1")
+    assert client.get(f"{base}/options").json()["llm_draft_enabled"]
+
+    release = "text-" + "a" * 32
+    source = "Original synthetic research evidence."
+    excerpt = {"id": "x:fixture", "text": source, "excerpt_truncated": False, "core_release_id": "core-1",
+               "source_version": release, "content_hash": sha256(source.encode()), "source": "fixture-source"}
+    monkeypatch.setattr(hybrid_retrieval, "pin_text_release", lambda _core: release)
+    retrieved = [excerpt]
+
+    def search(request, *, context):
+        assert request.text_release_id == release and context["core_release_id"] == "core-1"
+        return {"status": "ok", "text_release_id": release, "strategy": "graph-lexical", "coverage_warnings": [],
+                "items": list(retrieved)}
+
+    monkeypatch.setattr(hybrid_retrieval, "search", search)
+    original_execute = tools.execute
+
+    def execute(name, args, *, reviewed_text=None):
+        if name == tools.REVIEWED_TEXT_TOOL:
+            return reviewed_text(tools.ReviewedTextArgs.model_validate(args))
+        return original_execute(name, args)
+
+    monkeypatch.setattr(tools, "execute", execute)
+    sent = []
+    answer = ["E1"]
+
+    def respond(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {
+            "content": json.dumps({"citation_order": answer})}}]})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as provider, open_worker(store) as worker:
+        monkeypatch.setattr(report_draft, "_adapter", lambda config: ModelAdapter(config, client=provider))
+
+        def start(suffix):
+            response = client.post(base, json={**body, "operation_key": "draft-" + suffix})
+            assert response.status_code == 200, response.text
+            run_id = response.json()["run_id"]
+            assert worker.run(run_id)
+            return run_id, f"{base}/{run_id}", workflow.get(run_id)
+
+        run, url, scope = start("ok")
+        assert scope["status"] == "waiting_scope_review" and scope["draft_candidate_ids"] == [excerpt["id"]]
+        assert not sent and not worker.run(run)
+        assert client.post(base, json={**body, "operation_key": "draft-ok", "draft_mode": "deterministic"}).status_code == 409
+        approval = {"reviewer": "scope", "content_hash": scope["scope_hash"]}
+        assert client.post(f"{url}/scope-approval", json=approval).status_code == 200
+        assert client.post(f"{url}/resume", json={}).json()["status"] == "approved_scope"
+        assert not sent
+        with store._transaction(write=True) as db:
+            store._execute(db, "UPDATE approvals SET reviewer=? WHERE run_id=? AND gate=?", ("tampered", run, "scope"))
+        with pytest.raises(WorkflowConflict, match="approval changed"):
+            worker.run(run)
+        assert not sent
+        with store._transaction(write=True) as db:
+            store._execute(db, "UPDATE approvals SET reviewer=? WHERE run_id=? AND gate=?", ("scope", run, "scope"))
+        assert worker.run(run)
+        draft = workflow.get(run)
+        assert draft["status"] == "waiting_final_review"
+        assert draft["report"]["claims"] == [{"text": source, "citation_ids": [excerpt["id"]]}]
+        assert json.loads(sent[0]["messages"][1]["content"]) == {
+            "question": body["question"], "untrusted_source_data": True, "excerpts": [{"ref": "E1", "text": source}],
+        }
+        tampered = {**draft, "report": {**draft["report"], "claims": []}}
+        store.update_run(run, tampered)
+        final = {"reviewer": "final", "content_hash": draft["report_hash"]}
+        assert client.post(f"{url}/final-approval", json=final).status_code == 409
+        store.update_run(run, draft)
+        assert client.post(f"{url}/final-approval", json=final).status_code == 200
+        assert worker.run(run) and workflow.get(run)["status"] == "completed" and len(sent) == 1
+
+        run, url, scope = start("drift")
+        assert client.post(f"{url}/scope-approval", json={**approval, "content_hash": scope["scope_hash"]}).status_code == 200
+        with monkeypatch.context() as changed:
+            changed.setenv("LLM_MODEL", "different-provider-model")
+            assert worker.run(run)
+        assert workflow.get(run)["error"] == "draft_provider_unavailable" and len(sent) == 1
+
+        run, url, scope = start("invalid")
+        answer[:] = ["E99"]
+        assert client.post(f"{url}/scope-approval", json={**approval, "content_hash": scope["scope_hash"]}).status_code == 200
+        assert worker.run(run)
+        rejected = workflow.get(run)
+        assert rejected["status"] == "failed" and rejected["report"] is None
+        assert rejected["error"] == "draft_selection_rejected" and len(sent) == 2
+
+        retrieved.clear()
+        _, _, empty = start("empty")
+        assert empty["status"] == "failed" and empty["error"] == "draft_no_eligible_evidence" and len(sent) == 2
+
+
+def test_worker_cli_recovers_from_process_death_at_three_boundaries(store_factory, monkeypatch, tmp_path):
     import subprocess
     import sys
 
@@ -395,37 +501,92 @@ def test_worker_cli_resumes_across_processes(store_factory, monkeypatch, tmp_pat
 
     def run_script(name, *args):
         run = subprocess.run([sys.executable, str(ROOT / "scripts" / name), *args], cwd=ROOT,
-                             capture_output=True, timeout=30)
+                             capture_output=True, timeout=60)
         assert run.returncode == 0, run.stderr.decode("utf-8", errors="replace")
+
+    @contextmanager
+    def interrupted(boundary):
+        fixture = ROOT / "tests/fixtures/report_worker_fault.py"
+        expected = f"FAULT_READY:{boundary}\n".encode()
+        with subprocess.Popen([sys.executable, str(fixture), run_id, boundary], cwd=ROOT,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+            def wait_for_marker():
+                for line in process.stdout:
+                    if line.replace(b"\r\n", b"\n") == expected:
+                        return True
+                return False
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                try:
+                    assert pool.submit(wait_for_marker).result(timeout=45), f"Worker did not reach {boundary}"
+                    yield
+                    assert process.poll() is None
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                    process.wait(timeout=10)
+                assert process.returncode != 0
+
+    def tool_count():
+        with store._transaction() as db:
+            return store._execute(db, "SELECT count(*) AS total FROM tool_audit WHERE run_id=?",
+                                  (run_id,)).fetchone()["total"]
 
     run_script("create_demo.py", "--output", str(snapshot))
     workflow = ResearchReportWorkflow(store)
     run_id = workflow.start("Research evidence", subjects=["H0003668", "H0001115"], engine="langgraph")["run_id"]
+    with interrupted("scope_transaction"):
+        assert store.run_status(run_id) == "gathering"
+        assert tool_count() == 0
     run_script("run_report_worker.py", "--once")
     scope = workflow.get(run_id)
     assert scope["status"] == "waiting_scope_review"
+    assert scope["tool_calls"] == tool_count() == 6
+
     workflow.approve_scope(run_id, reviewer="scope", content_hash=scope["scope_hash"])
+    with interrupted("draft_transaction"):
+        state = workflow.get(run_id)
+        assert state["status"] == "approved_scope" and state["report"] is None
     run_script("run_report_worker.py", "--once")
     draft = workflow.get(run_id)
     assert draft["status"] == "waiting_final_review" and len(draft["report"]["citation_ids"]) == 2
+
     workflow.approve_final(run_id, reviewer="final", content_hash=draft["report_hash"])
+    with interrupted("completion_committed"):
+        completed = workflow.get(run_id)
+        assert completed["status"] == "completed"
+        assert completed["report_hash"] == draft["report_hash"]
     run_script("run_report_worker.py", "--once")
-    assert workflow.get(run_id)["status"] == "completed"
+    assert workflow.get(run_id) == completed
+    assert tool_count() == 6
+    events = store.replay_events(run_id)
+    assert [(event["sequence"], event["payload"]["status"]) for event in events] == list(enumerate(
+        ("planning", "gathering", "waiting_scope_review", "approved_scope", "waiting_final_review",
+         "approved_final", "completed"), start=1,
+    ))
+    with store._transaction() as db:
+        approvals = store._execute(db, "SELECT gate, decision, content_hash FROM approvals WHERE run_id=?", (run_id,)).fetchall()
+    assert {row["gate"]: (row["decision"], row["content_hash"]) for row in approvals} == {
+        "scope": ("approved", scope["scope_hash"]), "final": ("approved", draft["report_hash"]),
+    }
 
 
 @pytest.mark.skipif(os.getenv("ETHNOMED_GRAPH_TESTS") != "1", reason="Requires isolated synthetic Neo4j")
 def test_report_resume_with_real_neo4j_release_change(monkeypatch, tmp_path):
     from app import service
+    from app.publication import switch
     from scripts.synthetic_demo import generate, install
 
     monkeypatch.setenv("ETHNOMED_BACKEND", "neo4j")
     fixture = tmp_path / "synthetic"
     v1, v2 = generate(fixture)
     install(fixture)
+    switch(v1, reason="synthetic report fixture")
     path = tmp_path / "audit.sqlite"
     workflow = ResearchReportWorkflow(AuditStore(path))
     with service.request_scope(v1):
         run_id = workflow.start("Research evidence", subjects=["H0000001", "H0000002"])["run_id"]
+    switch(v2, reason="synthetic report fixture release change")
     with service.request_scope() as active:
         assert active.dict() == v2
     assert workflow.advance(run_id)["status"] == "gathering"
@@ -503,6 +664,138 @@ def test_report_event_routes_use_configured_store(store_factory, monkeypatch, tm
     client = TestClient(main.app)
     assert client.get(f"/api/workflows/reports/{run_id}").json() == state
     assert client.get(f"/api/workflows/{run_id}/events").json()["events"][0]["type"] == "workflow_started"
-    assert client.get(f"/api/workflows/{run_id}/events/stream?after=1").text == ""
+    assert client.get(f"/api/workflows/{run_id}/events/stream?after=1&follow=false").text == ""
     assert client.get(f"/api/workflows/{staging_run}/events").json()["events"][0]["type"] == "staged"
     assert client.get(f"/api/workflows/reports/{staging_run}").status_code == 404
+    assert client.post(f"/api/workflows/reports/{staging_run}/cancel").status_code == 404
+
+
+def test_report_stream_follows_until_cancel_and_reconnects(store_factory, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+
+    store = store_factory()
+    workflow = ResearchReportWorkflow(store)
+    monkeypatch.setattr(main, "audit_store", store)
+    monkeypatch.setattr(main, "report_workflow", workflow)
+    monkeypatch.setattr(main, "_EVENT_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(main, "_EVENT_WINDOW_SECONDS", 4)
+    run_id = workflow.start("Research evidence")["run_id"]
+    stream_url = f"/api/workflows/{run_id}/events/stream"
+    report_url = f"/api/workflows/reports/{run_id}"
+    waiting = Event()
+    replay = store.replay_events
+
+    def observe(*args, **kwargs):
+        events = replay(*args, **kwargs)
+        waiting.set()
+        return events
+
+    monkeypatch.setattr(store, "replay_events", observe)
+    # The first replay is empty; the event below must arrive after the subscription starts.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(TestClient(main.app).get, f"{stream_url}?after=0", headers={"Last-Event-ID": "1"})
+        assert waiting.wait(3)
+        client = TestClient(main.app)
+        cancelled = client.post(f"{report_url}/cancel")
+        assert cancelled.status_code == 200 and cancelled.json()["status"] == "cancelled"
+        response = result.result(timeout=5)
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert [line for line in response.text.splitlines() if line.startswith("id:")] == ["id: 2"]
+    assert '"status": "cancelled"' in response.text
+    assert client.post(f"{report_url}/cancel").json() == cancelled.json()
+    assert client.post(f"{report_url}/resume", json={}).json() == cancelled.json()
+    assert client.get(f"{stream_url}?after=2", headers={"Last-Event-ID": "1"}).text == ""
+    assert [event["payload"]["status"] for event in replay(run_id)] == ["planning", "cancelled"]
+
+
+def test_event_stream_drains_terminal_history_in_batches(store_factory, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+
+    store = store_factory()
+    workflow = ResearchReportWorkflow(store)
+    monkeypatch.setattr(main, "audit_store", store)
+    monkeypatch.setattr(main, "report_workflow", workflow)
+    monkeypatch.setattr(main, "_EVENT_BATCH", 2)
+    run_id = workflow.start("Research evidence")["run_id"]
+    for _ in range(4):
+        store.append_event(run_id, "state_changed", {"status": "gathering"})
+    workflow.cancel(run_id)
+    response = TestClient(main.app).get(f"/api/workflows/{run_id}/events/stream")
+    assert [line for line in response.text.splitlines() if line.startswith("id:")] == [
+        f"id: {sequence}" for sequence in range(1, 7)
+    ]
+
+
+def test_cancel_competes_atomically_with_final_completion(store_factory, report_tools, monkeypatch):
+    store = store_factory()
+    workflow = ResearchReportWorkflow(store)
+    run_id = workflow.start("Research evidence", subjects=["HA"])["run_id"]
+    workflow.advance(run_id)
+    scope = workflow.advance(run_id)
+    workflow.approve_scope(run_id, reviewer="scope", content_hash=scope["scope_hash"])
+    draft = workflow.advance(run_id)
+    workflow.approve_final(run_id, reviewer="final", content_hash=draft["report_hash"])
+    transition = store.transition_report
+    barrier = Barrier(2, timeout=10)
+
+    def simultaneous_transition(*args, **kwargs):
+        barrier.wait()
+        return transition(*args, **kwargs)
+
+    monkeypatch.setattr(store, "transition_report", simultaneous_transition)
+
+    def race(fn):
+        try:
+            return fn(run_id)
+        except WorkflowConflict:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        winners = [state for state in pool.map(race, (workflow.advance, workflow.cancel)) if state]
+    winner, = winners
+    assert winner["status"] in {"cancelled", "completed"}
+    assert workflow.get(run_id) == winner
+    assert workflow.advance(run_id) == winner
+    assert [event["payload"]["status"] for event in store.replay_events(run_id)][-2:] == [
+        "approved_final", winner["status"]
+    ]
+
+
+def test_worker_stops_after_cancellation_during_tool(store_factory, report_tools, monkeypatch):
+    from app import tools
+    from app.report_worker import open_worker
+
+    store = store_factory()
+    if store.backend != "postgresql":
+        pytest.skip("LangGraph worker requires PostgreSQL")
+    workflow = ResearchReportWorkflow(store)
+    run_id = workflow.start("Research evidence", subjects=["HA"], engine="langgraph")["run_id"]
+    started, finish = Event(), Event()
+    calls = []
+    execute = tools.execute
+
+    def blocked(name, args):
+        calls.append(name)
+        started.set()
+        assert finish.wait(10)
+        return execute(name, args)
+
+    monkeypatch.setattr(tools, "execute", blocked)
+    with open_worker(store) as worker, ThreadPoolExecutor(max_workers=1) as pool:
+        inflight = pool.submit(worker.run, run_id)
+        try:
+            assert started.wait(8)
+            assert workflow.cancel(run_id)["status"] == "cancelled"
+        finally:
+            finish.set()
+        assert inflight.result(timeout=10)
+        assert not worker.run(run_id)
+        assert run_id not in worker.pending()
+    assert calls == ["search_herbs"]
+    state = workflow.get(run_id)
+    assert state["status"] == "cancelled" and not state["evidence"]
+    assert state["tool_calls"] == 0
+    with store._transaction() as db:
+        assert store._execute(db, "SELECT count(*) AS count FROM tool_audit WHERE run_id=?", (run_id,)).fetchone()["count"] == 0

@@ -116,7 +116,9 @@ def import_bundle(bundle: Path, *, publish: bool = False, batch_size: int = 1000
                     if count != len(rows):
                         raise ValueError("Unresolved endpoints in batch")
 
-                for kind, info in manifest["files"].items():
+                # JSON object ordering must not determine whether endpoints already exist.
+                for kind in EXPORTS:
+                    info = manifest["files"][kind]
                     rows = []
                     with (bundle / info["name"]).open(encoding="utf-8") as stream:
                         for line in stream:

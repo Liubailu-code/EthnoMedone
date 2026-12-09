@@ -7,7 +7,7 @@ from app.evidence_bundle import build as build_evidence
 from app.identity_bundle import build as build_identity
 
 
-def generate(output):
+def generate(output, *, fixture_tag=None):
     output=Path(output);output.mkdir(parents=True,exist_ok=False)
     versions=[]
     for version in (1,2):
@@ -41,6 +41,9 @@ def generate(output):
             INSERT INTO compound_identifiers VALUES('C0000002','TEST_B','X1',NULL,NULL,NULL,'synthetic');
             INSERT INTO target_identifiers VALUES('T0000001','TEST','T1',NULL,'SYNTHETIC');
             ''')
+            if fixture_tag is not None:
+                db.execute("CREATE TABLE synthetic_fixture_metadata(tag TEXT)")
+                db.execute("INSERT INTO synthetic_fixture_metadata VALUES (?)", (fixture_tag,))
             if version==2:db.execute("INSERT INTO herb_compound VALUES('H0000002','C0000002','TEST','Synthetic beta',0,1)")
             hc=db.execute('SELECT herb_id,compound_id,matched_latin FROM herb_compound').fetchall()
         with sqlite3.connect(ledger) as db:

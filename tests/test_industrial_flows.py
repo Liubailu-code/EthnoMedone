@@ -4,6 +4,7 @@ import json
 from contextlib import nullcontext
 
 import httpx
+import pytest
 
 from app.audit import AuditStore
 from app.guards import inspect_input, validate_claims
@@ -23,6 +24,17 @@ def test_guards_reject_clinical_and_validate_citations():
         {"claims": [{"text": "当前快照中收录 3 条关系。", "citation_ids": ["doc:1"]}]}, pool
     )
     assert "numeric_mismatch" in violations
+
+
+@pytest.mark.parametrize("claim", ["Measurement > 7 nM", "Measurement <= 7 nM", "Measurement < 9 nM"])
+def test_comparison_requires_the_cited_operator_value_and_unit(claim):
+    pool = {"doc:1": {"text": "Measurement < 7 nM. Unrelated measurement > 9 nM."}}
+    payload = {"claims": [{"text": claim, "citation_ids": ["doc:1"]}]}
+    checked, used, errors = validate_claims(payload, pool)
+    assert not checked and not used and "comparison_symbol_mismatch" in errors
+    payload["claims"][0]["text"] = "Measurement < 7 nM"
+    checked, used, errors = validate_claims(payload, pool)
+    assert checked and used == ["doc:1"] and not errors
 
 
 def test_model_adapter_requires_explicit_configuration():

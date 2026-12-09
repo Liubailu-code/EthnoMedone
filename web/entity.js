@@ -43,7 +43,7 @@ async function initialize(){
  const rows=Object.entries(fieldLabels).filter(([k])=>data.item[k]!==undefined&&data.item[k]!==null&&data.item[k]!=='').map(([k,label])=>[label,data.item[k]]);
  fields($('#fields'),rows.length?rows:[['资料','当前版本未提供更多字段']]);renderCollections('aliases');renderCollections('identifiers');
  if(data.backend==='neo4j'){
-  const graphParams=new URLSearchParams({q:kind==='herb'?id:'',...context});if(kind==='herb')$('#actions').append(action('在图谱中探索','/graph.html?'+graphParams));if(kind==='target')$('#actions').append(action('反查关联药材','/reverse.html?'+new URLSearchParams({q:id,...context})));if(kind==='compound')$('#actions').append(action('前往药材数据库','/herbs.html?'+new URLSearchParams(context))); 
+  const graphParams=new URLSearchParams({q:kind==='herb'?id:'',...context});if(kind==='herb')$('#actions').append(action('在图谱中探索','/graph.html?'+graphParams));if(kind==='target')$('#actions').append(action('反查关联药材','/reverse.html?'+new URLSearchParams({q:id,...context})));if(kind==='compound')$('#actions').append(action('前往药材数据库','/herbs.html?'+new URLSearchParams(context)));
   if(kind==='herb')$('#actions').append(action('查看药材成分列表','/herbs.html?'+new URLSearchParams({q:id,...context})));
   if(kind==='herb')$('#actions').append(action('向证据提问','/ask.html?'+new URLSearchParams({q:id+'有哪些成分？'})));
  }else{$('#related-title').textContent=kind==='herb'?'关联成分':'关联药材';$('#related-count').textContent='当前历史子集最多显示20条。';$('#related').append(table(['名称','ID'],(data.related_items||[]).map(r=>[entityLink(kind==='herb'?'compound':'herb',r,context),r.id])));}

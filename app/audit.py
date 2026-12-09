@@ -8,6 +8,7 @@ import os
 import sqlite3
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -44,11 +45,46 @@ _INITIAL_SCHEMA = (
     )""",
 )
 REPORT_RUNNABLE_STATUSES = ("planning", "clarification_pending", "gathering", "approved_scope", "approved_final")
+REPORT_WORKER_ENGINES = frozenset({"langgraph"})
 _WORKER_STATUSES = ",".join(f"'{status}'" for status in REPORT_RUNNABLE_STATUSES)
 _WORKER_FILTER = ("workflow='research_report' AND (state_json::jsonb->>'report_engine')='langgraph' "
                   f"AND status IN ({_WORKER_STATUSES})")
+_RUN_COLUMNS = (
+    ("version", "BIGINT NOT NULL DEFAULT 0"),
+    ("attempt_count", "INTEGER NOT NULL DEFAULT 0"),
+    ("max_attempts", "INTEGER NOT NULL DEFAULT 4"),
+    ("next_retry_at", "DOUBLE PRECISION"),
+)
 _POSTGRES_MIGRATIONS = (_INITIAL_SCHEMA, (
-    f"CREATE INDEX IF NOT EXISTS workflow_report_runnable ON workflow_runs (run_id) WHERE {_WORKER_FILTER}",
+    "CREATE INDEX IF NOT EXISTS workflow_report_runnable ON workflow_runs (run_id) "
+    "WHERE workflow='research_report' AND (state_json::jsonb->>'report_engine')='langgraph' "
+    f"AND status IN ({_WORKER_STATUSES})",
+), (
+    """CREATE TABLE relation_candidates (
+        source_namespace TEXT NOT NULL, candidate_id TEXT NOT NULL,
+        candidate_sha256 TEXT NOT NULL, core_release_id TEXT NOT NULL, evidence JSONB NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending', revision INTEGER NOT NULL DEFAULT 0,
+        created_at DOUBLE PRECISION NOT NULL, PRIMARY KEY (source_namespace, candidate_id),
+        CHECK ((status = 'pending' AND revision = 0) OR
+               (status IN ('accepted', 'rejected') AND revision = 1) OR
+               (status = 'withdrawn' AND revision = 2))
+    )""",
+    """CREATE INDEX relation_review_queue
+        ON relation_candidates (source_namespace, status, candidate_id)""",
+    """CREATE TABLE review_events (
+        source_namespace TEXT NOT NULL, candidate_id TEXT NOT NULL, revision INTEGER NOT NULL,
+        candidate_sha256 TEXT NOT NULL, core_release_id TEXT NOT NULL, content_hash TEXT NOT NULL,
+        decision TEXT NOT NULL, reviewer TEXT NOT NULL, reason TEXT NOT NULL,
+        created_at DOUBLE PRECISION NOT NULL,
+        PRIMARY KEY (source_namespace, candidate_id, revision),
+        FOREIGN KEY (source_namespace, candidate_id) REFERENCES relation_candidates,
+        CHECK ((decision IN ('accept', 'reject') AND revision = 1) OR
+               (decision = 'withdraw' AND revision = 2))
+    )""",
+), (
+    *(f"ALTER TABLE workflow_runs ADD COLUMN {column} {definition}" for column, definition in _RUN_COLUMNS),
+    "DROP INDEX IF EXISTS workflow_report_runnable",
+    f"CREATE INDEX workflow_report_runnable ON workflow_runs (run_id) WHERE {_WORKER_FILTER}",
 ))
 
 
@@ -60,41 +96,75 @@ class AuditConflict(RuntimeError):
     """The expected workflow checkpoint or decision is no longer current."""
 
 
+class ReportCheckpoint(dict):
+    """Report payload with row metadata kept outside the serialized state."""
+
+    def __init__(self, row: dict):
+        super().__init__(row["state"])
+        self.version = row["version"]
+        self.attempt_count = row["attempt_count"]
+        self.max_attempts = row["max_attempts"]
+        self.next_retry_at = row["next_retry_at"]
+
+
 class AuditStore:
-    def __init__(self, path: str | Path | None = None, *, database_url: str | None = None):
+    def __init__(self, path: str | Path | None = None, *, database_url: str | None = None, pool_size: int = 8):
         if path is not None and database_url is not None:
             raise ValueError("configure either an audit file or PostgreSQL")
         self._database_url = database_url
+        self._pool = None
+        self._worker_connection = ContextVar("report_worker_connection", default=None)
         self.backend = "postgresql" if database_url is not None else "sqlite"
         if database_url is not None:
             try:
                 import psycopg
                 from psycopg.rows import dict_row
+                from psycopg_pool import ConnectionPool, PoolTimeout
             except ImportError:
                 raise AuditUnavailable("PostgreSQL audit storage requires the 'postgres' extra") from None
-            self._pg = psycopg
-            self._pg_row_factory = dict_row
+            self._pg_errors = (psycopg.OperationalError, psycopg.InterfaceError, PoolTimeout)
+            try:
+                self._pool = ConnectionPool(database_url, min_size=1, max_size=pool_size, timeout=5,
+                                             kwargs={"row_factory": dict_row, "connect_timeout": 5, "autocommit": True},
+                                             open=False)
+                self._pool.open(wait=True, timeout=5)
+            except self._pg_errors:
+                if self._pool is not None:
+                    self._pool.close()
+                raise AuditUnavailable("Configured PostgreSQL audit storage is unavailable") from None
         else:
             raw = path or os.getenv("ETHNOMED_AUDIT_DB", str(runtime_path() / "audit.sqlite"))
             self.path = Path(raw).expanduser().resolve()
             self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._init()
+        try:
+            self._init()
+        except BaseException:
+            self.close()
+            raise
 
     @classmethod
-    def from_env(cls) -> AuditStore:
+    def from_env(cls, *, pool_size: int = 8) -> AuditStore:
         url = os.getenv("ETHNOMED_AUDIT_DATABASE_URL", "").strip()
         if url and not url.startswith(("postgresql://", "postgres://")):
             raise AuditUnavailable("ETHNOMED_AUDIT_DATABASE_URL must be a PostgreSQL URL")
-        return cls(database_url=url or None)
+        return cls(database_url=url or None, pool_size=pool_size)
+
+    def close(self) -> None:
+        if self._pool is not None:
+            self._pool.close()
 
     @contextmanager
     def _transaction(self, *, write: bool = False):
-        if self._database_url is not None:
+        if self._pool is not None:
             try:
-                with self._pg.connect(self._database_url, row_factory=self._pg_row_factory, connect_timeout=5) as db:
-                    db.isolation_level = self._pg.IsolationLevel.READ_COMMITTED
-                    yield db
-            except (self._pg.OperationalError, self._pg.InterfaceError):
+                pinned = self._worker_connection.get()
+                if pinned is not None:
+                    with pinned.transaction():
+                        yield pinned
+                else:
+                    with self._pool.connection() as db, db.transaction():
+                        yield db
+            except self._pg_errors:
                 raise AuditUnavailable("Configured PostgreSQL audit storage is unavailable") from None
             return
         db = sqlite3.connect(self.path, timeout=10)
@@ -116,6 +186,10 @@ class AuditStore:
             with self._transaction(write=True) as db:
                 for statement in _INITIAL_SCHEMA:
                     db.execute(statement.format(audit_id="INTEGER PRIMARY KEY AUTOINCREMENT"))
+                existing = {row["name"] for row in db.execute("PRAGMA table_info(workflow_runs)")}
+                for column, definition in _RUN_COLUMNS:
+                    if column not in existing:
+                        db.execute(f"ALTER TABLE workflow_runs ADD COLUMN {column} {definition}")
             return
         with self._transaction(write=True) as db:
             # Serialize first boot across API/worker processes, including creation of the ledger.
@@ -164,51 +238,106 @@ class AuditStore:
         with self._transaction() as db:
             return self._decode_run(self._execute(db, "SELECT * FROM workflow_runs WHERE run_id=?", (run_id,)).fetchone())
 
+    def record_research(self, outcome: dict[str, Any]) -> None:
+        """Store one bounded execution summary without query, arguments, answer or excerpts."""
+        run_id, status = outcome["run_id"], outcome["status"]
+        context = outcome.get("read_context") or {}
+        summary = {key: outcome[key] for key in ("run_id", "status", "mode", "engine", "backend", "degraded", "timing_ms")
+                   if key in outcome}
+        summary["read_context"] = {key: context[key] for key in ("core_release_id", "evidence_release_id", "identity_release_id")
+                                   if key in context}
+        summary["usage"] = {key: outcome["usage"][key] for key in ("model_calls", "input_tokens", "output_tokens", "estimated_cost_usd")
+                            if key in outcome.get("usage", {})}
+        guard = outcome.get("guard", {})
+        if guard:
+            summary["guard"] = {key: guard[key] for key in ("category", "reason") if key in guard}
+        if "evidence_check" in outcome:
+            check = outcome["evidence_check"]
+            summary["evidence_check"] = {key: check[key] for key in ("status", "verdicts") if key in check}
+        summary["tools"] = [{key: step[key] for key in ("tool", "status", "citation_count", "elapsed_ms") if key in step}
+                            for step in outcome.get("trace", [])[:32]]
+        self.create_run(run_id=run_id, operation_key=f"research:{run_id}", workflow="interactive_research",
+                        state=summary, release_id=context.get("core_release_id"),
+                        event=("research_finished", {"status": status}))
+
+    def run_status(self, run_id: str) -> str | None:
+        with self._transaction() as db:
+            row = self._execute(db, "SELECT status FROM workflow_runs WHERE run_id=?", (run_id,)).fetchone()
+        return row["status"] if row else None
+
     def get_run_by_operation(self, operation_key: str) -> dict[str, Any] | None:
         with self._transaction() as db:
             return self._decode_run(self._execute(db, "SELECT * FROM workflow_runs WHERE operation_key=?", (operation_key,)).fetchone())
 
     def require_postgres(self) -> str:
         if self._database_url is None:
-            raise AuditUnavailable("LangGraph reports require PostgreSQL audit storage")
+            raise AuditUnavailable("Background reports require PostgreSQL audit storage")
         return self._database_url
 
     def runnable_reports(self, *, after: str = "", limit: int = 32) -> list[str]:
         self.require_postgres()
         with self._transaction() as db:
             rows = self._execute(db, f"SELECT run_id FROM workflow_runs WHERE {_WORKER_FILTER} "
-                                 "AND run_id>? ORDER BY run_id LIMIT ?", (after, limit)).fetchall()
+                                 "AND run_id>? AND (next_retry_at IS NULL OR next_retry_at<=?) ORDER BY run_id LIMIT ?",
+                                 (after, time.time(), limit)).fetchall()
         return [row["run_id"] for row in rows]
 
     @contextmanager
-    def report_worker_lock(self, run_id: str | None = None):
+    def report_worker_lock(self, run_id: str):
         self.require_postgres()
-        with self._transaction() as db:
-            if run_id is None:
-                db.execute("SELECT pg_advisory_xact_lock(482906321722)")
-                yield True
-            else:
-                acquired = self._execute(db, "SELECT pg_try_advisory_xact_lock(hashtextextended(?, 12643)) AS acquired",
+        try:
+            with self._pool.connection() as db:
+                acquired = self._execute(db, "SELECT pg_try_advisory_lock(hashtextextended(?, 12643)) AS acquired",
                                          (run_id,)).fetchone()["acquired"]
-                yield acquired
+                if not acquired:
+                    yield False
+                    return
+                # All worker commits use this session, so losing the lock connection
+                # also prevents the old worker from committing a transition.
+                token = self._worker_connection.set(db)
+                try:
+                    yield True
+                finally:
+                    self._worker_connection.reset(token)
+                    try:
+                        self._execute(db, "SELECT pg_advisory_unlock(hashtextextended(?, 12643))", (run_id,))
+                    except BaseException:
+                        db.close()
+                        raise
+        except self._pg_errors:
+            raise AuditUnavailable("Configured PostgreSQL audit storage is unavailable") from None
 
     def update_run(self, run_id: str, state: dict[str, Any], *, status: str | None = None,
                    event: tuple[str, dict[str, Any]] | None = None) -> None:
         with self._transaction(write=True) as db:
-            self._execute(db, "UPDATE workflow_runs SET state_json=?, status=COALESCE(?,status), updated_at=? WHERE run_id=?",
+            self._execute(db, "UPDATE workflow_runs SET state_json=?, status=COALESCE(?,status), updated_at=?, version=version+1 WHERE run_id=?",
                           (_json(state), status, time.time(), run_id))
             if event is not None:
                 self._append_event(db, run_id, *event)
 
+    def require_report_approval(self, state: dict, approval: dict) -> None:
+        """Recheck committed consent before sending approved material outside the process."""
+        with self._transaction() as db:
+            row = self._execute(db, """SELECT 1 FROM workflow_runs AS r JOIN approvals AS a ON a.run_id=r.run_id
+                WHERE r.run_id=? AND r.workflow='research_report' AND r.version=? AND r.status=?
+                AND a.gate=? AND a.decision=? AND a.content_hash=? AND a.release_id=? AND a.reviewer=?""",
+                (state["run_id"], getattr(state, "version", -1), state["status"], approval["gate"], approval["decision"], approval["content_hash"],
+                 approval["release_id"], approval["reviewer"])).fetchone()
+            if row is None:
+                raise AuditConflict("Report checkpoint or approval changed; reload the run")
+
     def transition_report(self, before: dict, after: dict, *, approval: dict | None = None,
-                          required_approval: dict | None = None, tool_audits=()) -> None:
-        """Commit state and its side effects only if the exact prior checkpoint matches."""
+                          required_approval: dict | None = None, tool_audits=(),
+                          attempt_count: int = 0, next_retry_at: float | None = None,
+                          event_type: str = "state_changed") -> None:
+        """Commit the state and its side effects against the prior row version."""
         run_id = before["run_id"]
         with self._transaction(write=True) as db:
             cursor = self._execute(db, """UPDATE workflow_runs
-                SET state_json=?,status=?,release_id=?,updated_at=?
-                WHERE run_id=? AND workflow='research_report' AND state_json=?""",
-                (_json(after), after["status"], after["release_id"], time.time(), run_id, _json(before)))
+                SET state_json=?,status=?,release_id=?,updated_at=?,version=version+1,attempt_count=?,next_retry_at=?
+                WHERE run_id=? AND workflow='research_report' AND version=?""",
+                (_json(after), after["status"], after["release_id"], time.time(), attempt_count, next_retry_at,
+                 run_id, getattr(before, "version", -1)))
             if cursor.rowcount != 1:
                 raise AuditConflict("Report checkpoint changed; reload the run")
             if required_approval:
@@ -230,7 +359,9 @@ class AuditStore:
             details = {"status": after["status"]}
             if approval:
                 details.update(gate=approval["gate"], decision=approval["decision"])
-            self._append_event(db, run_id, "state_changed", details)
+            if attempt_count:
+                details.update(attempt_count=attempt_count, next_retry_at=next_retry_at, error=after["error"])
+            self._append_event(db, run_id, event_type, details)
 
     def _append_event(self, db, run_id: str, event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
         # Serialize writers for this run before allocating the next replay sequence.

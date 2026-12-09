@@ -7,17 +7,16 @@ from typing import Annotated, Literal
 from neo4j import unit_of_work
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StringConstraints, model_validator
 
-from app import graph, retrieval_graph_context
+from app import graph, observability, retrieval_graph_context
 from app.guards import inspect_input
 from app.read_context import resolve
 from app.text_indexes import FULLTEXT, VECTOR, validate_cosine_vector
-from app.text_release import EntityId, resolve_text
+from app.text_release import EntityId, resolve_text, text_chunk_budget
 from app.text_rerank import MAX_CANDIDATES, RerankUnavailable, Reranker, configured_reranker
 
-DocKind = Literal["book_json", "book_markdown", "pubmed_abstract"]
+DocKind = Literal["book_json", "book_markdown", "pubmed_abstract", "pdf_article"]
 TextId = Annotated[str, StringConstraints(pattern=r"^text-[0-9a-f]{32}$")]
 EXACT_SCOPE_LIMIT = 200
-MAX_SCOPE = 500
 MAX_POOL = 512
 RRF_K = 60
 
@@ -27,7 +26,7 @@ class RetrievalRequest(BaseModel):
     query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
     text_release_id: TextId | None = None
     entity_ids: list[EntityId] = Field(default_factory=list, max_length=8)
-    doc_kinds: list[DocKind] = Field(default_factory=list, max_length=3)
+    doc_kinds: list[DocKind] = Field(default_factory=list, max_length=4)
     limit: int = Field(default=6, ge=1, le=20)
     mode: Literal["lexical", "vector", "hybrid"] = "lexical"
     model_revision: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)] | None = None
@@ -75,10 +74,10 @@ def enabled() -> bool:
     return os.getenv("ETHNOMED_TEXT_RETRIEVAL") == "1"
 
 
-def pin_text_release(core_release_id: str) -> str | None:
+def pin_text_release(core_release_id: str, release_id: str | None = None) -> str | None:
     @unit_of_work(timeout=5)
     def read(tx):
-        snapshot = resolve_text(tx, core_release_id)
+        snapshot = resolve_text(tx, core_release_id, release_id)
         return snapshot["id"] if snapshot else None
 
     with graph.session() as handle:
@@ -123,6 +122,12 @@ _DENSE_ROWS = """UNWIND $ids AS chunk_id
     MATCH (e:ChunkEmbedding {release_id:$release,model_revision:$model,chunk_id:chunk_id})
     WHERE e.dimensions=$dimensions AND size(e.embedding)=$dimensions
 """
+_DENSE_EXACT = """UNWIND $expected AS row
+    MATCH (e:ChunkEmbedding {release_id:$release,model_revision:$model,chunk_id:row.id})
+    WHERE e.content_hash=row.hash AND e.dimensions=$dimensions AND size(e.embedding)=$dimensions
+    WITH e.chunk_id AS id,vector.similarity.cosine(e.embedding,$vector) AS score
+    ORDER BY score DESC,id
+    RETURN count(*) AS verified,collect(id)[..$budget] AS ids"""
 _ANN = """CALL db.index.vector.queryNodes($index,$probe,$vector)
     YIELD node,score RETURN node.chunk_id AS id,node.release_id AS release,
         node.model_revision AS model,node.content_hash AS hash,score ORDER BY score DESC,id"""
@@ -138,25 +143,35 @@ def _citation(row, core, release):
 
 
 def _dense(tx, request, params, scope):
-    params = {**params, "ids": list(scope), "model": request.model_revision, "vector": request.query_vector,
+    params = {**params, "model": request.model_revision, "vector": request.query_vector,
               "dimensions": len(request.query_vector)}
+    budget = request.limit * 4
+    if len(scope) <= EXACT_SCOPE_LIMIT:
+        ranked = tx.run(_DENSE_EXACT, {**params, "budget": budget,
+                        "expected": [{"id": identifier, "hash": digest} for identifier, digest in scope.items()]}).single()
+        if ranked["verified"] != len(scope):
+            raise RetrievalUnavailable("Scoped embeddings are missing or incompatible with the requested model revision")
+        return ranked["ids"], "exact", False
+    params["ids"] = list(scope)
     valid = {row["id"]: row["hash"] for row in tx.run(
         _DENSE_ROWS + "RETURN e.chunk_id AS id,e.content_hash AS hash", params)}
     if valid != scope:
         raise RetrievalUnavailable("Scoped embeddings are missing or incompatible with the requested model revision")
-    budget = min(MAX_SCOPE, request.limit * 4)
-    if len(scope) <= EXACT_SCOPE_LIMIT:
-        rows = tx.run(_DENSE_ROWS + """RETURN e.chunk_id AS id,
-            vector.similarity.cosine(e.embedding,$vector) AS score ORDER BY score DESC,id LIMIT $budget""",
-            {**params, "budget": budget})
-        return [row["id"] for row in rows], "exact", False
     results = list(tx.run(_ANN, {**params, "index": VECTOR, "probe": MAX_POOL}))
     matches = [row["id"] for row in results if row["release"] == params["release"]
                and row["model"] == params["model"] and scope.get(row["id"]) == row["hash"] and row["id"] in scope]
     return matches[:budget], "ann_postfiltered", len(matches) < len(scope)
 
 
-def search(request: RetrievalRequest, *, context=None, reranker: Reranker | None = None) -> dict:
+def search(request: RetrievalRequest, *, context=None, reranker: Reranker | None = None, diagnostics=False) -> dict:
+    with observability.span("retrieval.search", "retriever", mode=request.mode) as note:
+        result = _search(request, context=context, reranker=reranker, diagnostics=diagnostics)
+        note(status=result["status"], strategy=result.get("strategy"), scope_chunks=result.get("scope_chunks", 0),
+             citation_count=len(result["items"]))
+        return result
+
+
+def _search(request: RetrievalRequest, *, context=None, reranker: Reranker | None = None, diagnostics=False) -> dict:
     guard = inspect_input(request.query)
     if not guard.allowed:
         return {"items": [], "status": "refused", "reason": guard.category, "detail": guard.response}
@@ -177,10 +192,14 @@ def search(request: RetrievalRequest, *, context=None, reranker: Reranker | None
             return {"status": "text_release_unavailable", "items": [], "text_retrieval_available": False,
                     "read_context": pinned.dict(), "text_release_id": None, "backend": "neo4j"}
         release = snapshot["id"]
+        try:
+            scope_limit = text_chunk_budget()
+        except ValueError as exc:
+            raise RetrievalUnavailable(str(exc)) from None
         params = {"core": core, "release": release, "entities": request.entity_ids,
-                  "kinds": request.doc_kinds, "bound": MAX_SCOPE + 1}
+                  "kinds": request.doc_kinds, "bound": scope_limit + 1}
         approved = list(tx.run(_SCOPED, params))
-        if len(approved) > MAX_SCOPE:
+        if len(approved) > scope_limit:
             raise RetrievalUnavailable("Approved text scope exceeds the current retrieval budget")
         scope = {row["id"]: row["hash"] for row in approved}
         lexical, dense, warnings, dense_strategy = [], [], [], None
@@ -201,7 +220,8 @@ def search(request: RetrievalRequest, *, context=None, reranker: Reranker | None
                 "strategy": "graph-rrf" if request.mode == "hybrid" else "graph-" + request.mode,
                 "backend": "neo4j", "text_retrieval_available": True,
                 "read_context": pinned.dict(), "text_release_id": release,
-                "scope_chunks": len(scope), "dense_strategy": dense_strategy, "coverage_warnings": warnings}
+                "scope_chunks": len(scope), "dense_strategy": dense_strategy, "coverage_warnings": warnings,
+                **({"candidate_chunk_ids": ranked} if diagnostics else {})}
 
     with graph.session() as handle:
         result = handle.execute_read(read)

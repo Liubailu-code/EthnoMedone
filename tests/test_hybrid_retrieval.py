@@ -22,6 +22,29 @@ def test_lexical_syntax_is_data_and_rrf_deduplicates():
     assert hybrid.fuse(["b", "a", "b"], ["c", "a"]) == ["a", "b", "c"]
 
 
+@pytest.mark.parametrize("verified", [0, 2])
+def test_exact_dense_validates_scope_and_ranks_in_one_query(verified):
+    calls = []
+
+    def run(query, params):
+        calls.append((query, params))
+        return SimpleNamespace(single=lambda: {"verified": verified, "ids": ["two", "one"]})
+
+    tx = SimpleNamespace(run=run)
+    request = hybrid.RetrievalRequest(query="fixture", mode="vector", model_revision="fixture",
+                                     query_vector=[1.0, 0.0], limit=1)
+    args = (tx, request, {"release": "pinned"}, {"one": "hash-a", "two": "hash-b"})
+    if verified:
+        assert hybrid._dense(*args) == (["two", "one"], "exact", False)
+    else:
+        with pytest.raises(hybrid.RetrievalUnavailable, match="missing or incompatible"):
+            hybrid._dense(*args)
+    (query, params), = calls
+    assert "e.content_hash=row.hash" in query and "ORDER BY score DESC,id" in query
+    assert params["expected"] == [{"id": "one", "hash": "hash-a"}, {"id": "two", "hash": "hash-b"}]
+    assert (params["release"], params["model"], params["dimensions"], params["budget"]) == ("pinned", "fixture", 2, 4)
+
+
 @pytest.mark.parametrize("overrides", [
     {"mode": "hybrid"},
     {"mode": "vector", "model_revision": "fixture", "query_vector": [0, 0]},
@@ -38,6 +61,7 @@ def test_local_api_is_opt_in_and_guard_runs_before_database(monkeypatch):
     monkeypatch.setenv("ETHNOMED_BACKEND", "neo4j")
     monkeypatch.delenv("NEO4J_PASSWORD", raising=False)
     monkeypatch.delenv("ETHNOMED_TEXT_RETRIEVAL", raising=False)
+    monkeypatch.delenv("ETHNOMED_QUERY_EMBEDDING_ENABLED", raising=False)
     client = TestClient(app)
     assert client.post("/api/retrieve", json={"query": "research"}).status_code == 409
     assert client.get("/api/retrieve", params={"q": "research", "entity_ids": "H0000001"}).status_code == 409
@@ -64,17 +88,22 @@ def test_report_text_is_opt_in_and_requires_a_compatible_release(tmp_path, monke
     client = TestClient(app)
     path = "/api/workflows/reports"
     payload = {"question": "reviewed fixture", "subjects": ["H0000001"], "include_reviewed_text": True}
-    assert client.get(f"{path}/options").json() == {"reviewed_text_enabled": False}
+    assert client.get(f"{path}/options").json() == {"reviewed_text_enabled": False, "reviewed_text_modes": [], "llm_draft_enabled": False}
     assert client.post(path, json=payload).status_code == 409
     monkeypatch.setenv("ETHNOMED_TEXT_RETRIEVAL", "1")
     monkeypatch.setenv("ETHNOMED_BACKEND", "sqlite-baseline")
     assert client.post(path, json=payload).status_code == 409
     monkeypatch.setenv("ETHNOMED_BACKEND", "neo4j")
-    assert client.get(f"{path}/options").json() == {"reviewed_text_enabled": True}
+    assert client.get(f"{path}/options").json() == {"reviewed_text_enabled": True, "reviewed_text_modes": ["lexical"], "llm_draft_enabled": False}
     assert client.post(path, json={**payload, "question": "x" * 301}).status_code == 422
     assert client.post(path, json={**payload, "include_reviewed_text": "true"}).status_code == 422
     pending = client.post(path, json={**payload, "operation_key": "review-key"}).json()
     assert pending["status"] == "planning"
+    assert client.post(path, json={**payload, "text_mode": "hybrid"}).status_code == 503
+    assert client.post(path, json={**payload, "text_mode": "hybrid", "include_reviewed_text": False}).status_code == 422
+    assert client.post(path, json={**payload, "draft_mode": "llm"}).status_code == 409
+    assert client.post(path, json={**payload, "draft_mode": "llm", "include_reviewed_text": False}).status_code == 422
+    assert client.post(path, json={**payload, "operation_key": "review-key", "text_mode": "hybrid"}).status_code == 409
     assert client.post(path, json={**payload, "operation_key": "review-key", "include_reviewed_text": False}).status_code == 409
     run_path = f"{path}/{pending['run_id']}"
     monkeypatch.setattr(hybrid, "pin_text_release", lambda core: None)
@@ -85,9 +114,14 @@ def test_report_text_is_opt_in_and_requires_a_compatible_release(tmp_path, monke
 
 
 @pytest.mark.skipif(os.getenv("ETHNOMED_GRAPH_TESTS") != "1", reason="Requires isolated synthetic Neo4j")
-def test_report_pins_reviewed_text_through_clarification_and_approval(tmp_path, monkeypatch):
-    from app import main
+@pytest.mark.parametrize("mode", ["lexical", "hybrid", "hybrid-rerank"])
+def test_report_pins_reviewed_text_through_clarification_and_approval(tmp_path, monkeypatch, mode):
+    import httpx
+    from app import main, query_embeddings, workflows
     from app.audit import AuditStore
+    from app.model_adapter import ModelAdapter, ModelConfig
+    from app.publication import switch
+    from app.text_rerank import Reranker
     from app.workflows import ResearchReportWorkflow
     from scripts.synthetic_demo import generate, install
 
@@ -97,6 +131,7 @@ def test_report_pins_reviewed_text_through_clarification_and_approval(tmp_path, 
     root = tmp_path / "graph"
     _, v2 = generate(root)
     install(root)
+    switch(v2, reason="synthetic report text fixture")
     core = v2["core_release_id"]
     ensure_indexes()
     source = tmp_path / "report-fixture.md"
@@ -109,25 +144,67 @@ def test_report_pins_reviewed_text_through_clarification_and_approval(tmp_path, 
     review = {"bundle_id": manifest["bundle_id"], "core_release_id": core, "reviewer": uuid4().hex}
     release = publish(folder, CorpusReview.model_validate({**review, "approved_chunks": approved}),
                       expected_current=hybrid.pin_text_release(core))["release_id"]
+    calls = []
+
+    def provider(request):
+        payload = json.loads(request.content)
+        calls.append(request.url.path)
+        if request.url.path == "/v1/embeddings":
+            assert payload == {"model": "fixture-embedding", "input": ["青石"], "dimensions": 3}
+            return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1.0, 0.0, 0.0]}]})
+        assert request.url.path == "/v1/rerank"
+        assert payload == {"model": "fixture-rerank", "query": "青石", "documents": ["青石甲记录"], "top_n": 1}
+        return httpx.Response(200, json={"results": [{"index": 0}]})
+
+    mock_provider = httpx.Client(transport=httpx.MockTransport(provider))
+    monkeypatch.setattr(query_embeddings, "_adapter", lambda config: ModelAdapter(config, client=mock_provider))
+    for name, value in {"ETHNOMED_QUERY_EMBEDDING_ENABLED": "1", "EMBEDDING_BASE_URL": "https://fixture.invalid/v1",
+                        "EMBEDDING_MODEL": "fixture-embedding", "EMBEDDING_MODEL_REVISION": "report-fixture-v1",
+                        "EMBEDDING_DIMENSIONS": "3", "EMBEDDING_API_KEY": "report-fixture-key"}.items():
+        monkeypatch.setenv(name, value)
+    reranker = Reranker(ModelAdapter(ModelConfig(base_url="https://fixture.invalid/v1", model="fixture-rerank",
+                                                api_key="report-fixture-key"), client=mock_provider))
+    monkeypatch.setattr(workflows, "configured_reranker", lambda: reranker)
+    if mode != "lexical":
+        vectors = EmbeddingBundle.model_validate({"text_release_id": release, "model_revision": "report-fixture-v1",
+            "dimensions": 3, "rows": [{"chunk_id": row["id"], "content_hash": row["content_hash"],
+                                       "vector": [1.0, 0.0, 0.0]} for row in chunks]})
+        import_embeddings(core, vectors)
     store = AuditStore(tmp_path / "report.sqlite")
     monkeypatch.setattr(main, "report_workflow", ResearchReportWorkflow(store))
     client = TestClient(app)
     result = client.post("/api/workflows/reports", json={"question": "青石", "subjects": ["同名药"],
-                                                         "include_reviewed_text": True})
+                                                         "include_reviewed_text": True, "text_mode": mode})
     assert result.status_code == 200
     path = f"/api/workflows/reports/{result.json()['run_id']}"
     plan = client.post(f"{path}/resume", json={}).json()
     assert plan["status"] == "gathering" and plan["text_release_id"] == release and plan["read_context"] == v2
     waiting = client.post(f"{path}/resume", json={}).json()
     assert waiting["status"] == "waiting_input" and waiting["evidence"] == []
+    assert calls == []
     replacement = publish(folder, CorpusReview.model_validate({**review, "approved_chunks": [approved[1]]}),
                           expected_current=release)["release_id"]
     assert replacement != release and hybrid.pin_text_release(core) == replacement
-    assert client.post(f"{path}/resume", json={"clarification": ["H0000001"]}).json()["status"] == "gathering"
+    gathering = client.post(f"{path}/resume", json={"clarification": ["H0000001"]}).json()
+    assert gathering["status"] == "gathering"
+    if mode != "lexical":
+        with monkeypatch.context() as changed:
+            changed.setenv("EMBEDDING_MODEL_REVISION", "incompatible-change")
+            assert client.post(f"{path}/resume", json={}).status_code == 503
+            assert client.get(path).json() == gathering
+            assert calls == []
     scope = client.post(f"{path}/resume", json={}).json()
     assert scope["status"] == "waiting_scope_review" and scope["read_context"] == v2
     appendix = scope["reviewed_text"]
-    assert appendix["text_release_id"] == release and appendix["strategy"] == "graph-lexical"
+    expected = {"lexical": "graph-lexical", "hybrid": "graph-rrf", "hybrid-rerank": "graph-rrf-rerank"}
+    assert appendix["text_release_id"] == release and appendix["strategy"] == expected[mode]
+    if mode != "lexical":
+        assert appendix["ranking"] == scope["text_ranking"]
+        assert appendix["dense_strategy"] == "exact"
+        assert calls == ["/v1/embeddings"] + (["/v1/rerank"] if mode == "hybrid-rerank" else [])
+        assert "query_vector" not in json.dumps(scope) and "report-fixture-key" not in json.dumps(scope)
+    else:
+        assert calls == []
     assert scope["trace"][-1]["tool"] == tools.REVIEWED_TEXT_TOOL
     text_id, = appendix["citation_ids"]
     excerpt = next(item for item in scope["evidence"] if item["id"] == text_id)
@@ -154,6 +231,7 @@ def test_report_pins_reviewed_text_through_clarification_and_approval(tmp_path, 
     new_scope = client.post(new_path, json={}).json()
     assert new_scope["reviewed_text"]["text_release_id"] == replacement
     assert new_scope["reviewed_text"]["citation_ids"] == []
+    mock_provider.close()
 
 
 @pytest.mark.skipif(os.getenv("ETHNOMED_GRAPH_TESTS") != "1", reason="Requires isolated synthetic Neo4j")

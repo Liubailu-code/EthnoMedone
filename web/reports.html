@@ -14,6 +14,11 @@
         <label for="report-question">研究问题</label><textarea id="report-question" rows="3" minlength="2" maxlength="2000" required placeholder="例如：整理黄芩与黄连的数据库关联证据"></textarea>
         <label for="report-subjects">药材名称或 ID <span class="muted">选填 · 每行一项 · 最多 5 项</span></label><textarea id="report-subjects" rows="3" maxlength="1504" placeholder="黄芩&#10;黄连"></textarea>
         <label id="report-text-option" class="report-option" hidden><input id="report-reviewed-text" type="checkbox">纳入已审核文本</label>
+        <label for="report-text-mode" id="report-text-mode-label" hidden>文本排序</label>
+        <select id="report-text-mode" aria-describedby="report-text-disclosure" hidden disabled></select>
+        <p id="report-text-disclosure" class="report-note" hidden></p>
+        <label id="report-draft-option" class="report-option" hidden><input id="report-llm-draft" type="checkbox" aria-describedby="report-draft-disclosure" disabled>模型辅助摘编</label>
+        <p id="report-draft-disclosure" class="report-note" hidden>范围审批通过后，向配置的模型发送问题和最多四条待发送摘录。</p>
         <div class="report-actions"><button class="button primary" type="submit">发起报告</button></div>
       </form>
     </section>
@@ -21,7 +26,7 @@
   </div>
   <div id="run-view" class="report-layout" hidden>
     <div>
-      <section class="report-section" aria-labelledby="run-question"><div class="report-section-head"><h2 id="run-question"></h2><span id="run-status" class="report-status" role="status"></span></div><ol id="run-steps" class="report-steps" aria-label="调研进度"></ol><p id="run-message" class="report-note" hidden></p><div class="report-actions"><a id="open-review" class="button primary" hidden></a><button id="advance-report" class="button secondary" type="button" hidden>继续执行</button><button id="export-report" class="button secondary" type="button" hidden>导出 JSON</button></div></section>
+      <section class="report-section" aria-labelledby="run-question"><div class="report-section-head"><h2 id="run-question"></h2><span id="run-status" class="report-status" role="status"></span></div><ol id="run-steps" class="report-steps" aria-label="调研进度"></ol><p id="run-message" class="report-note" hidden></p><div class="report-actions"><a id="open-review" class="button primary" hidden></a><button id="advance-report" class="button secondary" type="button" hidden>继续执行</button><button id="cancel-report" class="button secondary" type="button" hidden>取消报告</button><button id="export-report" class="button secondary" type="button" hidden>导出 JSON</button></div></section>
       <section id="clarify-view" class="report-section" aria-labelledby="clarify-title" hidden><h2 id="clarify-title">确认药材</h2><div id="candidate-list"></div><form id="clarify-form" class="report-form"><label for="clarify-subjects">确认后的药材 ID 或名称 <span class="muted">每行一项</span></label><textarea id="clarify-subjects" rows="4" maxlength="1504" required></textarea><div class="report-actions"><button class="button primary" type="submit">提交药材</button></div></form></section>
       <section id="material" class="report-section" aria-labelledby="material-title" hidden><h2 id="material-title"></h2><div id="material-body"></div></section>
     </div>

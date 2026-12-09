@@ -198,7 +198,7 @@ def llm(question, top_k, trace, pool):
     raise ValueError("round_budget_exceeded")
 
 
-def _ask(question: str, mode: str = "offline", top_k: int = 6) -> dict:
+def _ask(question: str, mode: str = "offline", top_k: int = 6, *, persist_run: bool = True) -> dict:
     start = time.perf_counter()
     result = {"run_id": uuid.uuid4().hex, "question": question, "mode": mode, "status": "completed",
               "answer": "", "citations": [], "trace": [], "limitations": list(LIMITATIONS) if service.backend()=="sqlite-baseline" else ["身份等级不是药效证据；关联路径不代表疗效或因果机制。", "当前为结构化图查询，未接入真实文本混合 RAG。"], "backend":service.backend(), "read_context":service.context().dict() if service.context() else None}
@@ -225,13 +225,14 @@ def _ask(question: str, mode: str = "offline", top_k: int = 6) -> dict:
         if result["status"] == "completed":
             result["citations"] = list(pool.values())
     result["timing_ms"] = round((time.perf_counter() - start) * 1000, 2)
-    persist(result)
+    if persist_run:
+        persist(result)
     return result
 
 
-def ask(question: str, mode: str = 'offline', top_k: int = 6) -> dict:
+def ask(question: str, mode: str = 'offline', top_k: int = 6, *, persist_run: bool = True) -> dict:
     # One context for resolution, every tool call, citations and replay, including LLM mode.
     if service.context() is not None:
-        return _ask(question,mode,top_k)
+        return _ask(question, mode, top_k, persist_run=persist_run)
     with service.request_scope():
-        return _ask(question,mode,top_k)
+        return _ask(question, mode, top_k, persist_run=persist_run)

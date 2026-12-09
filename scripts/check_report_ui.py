@@ -27,7 +27,9 @@ def submit(page, decision, reason=""):
     page.locator("#review-decision").select_option(decision)
     if reason:
         page.locator("#review-reason").fill(reason)
-    page.locator("#review-form button").click()
+    with page.expect_response(lambda response: response.request.method == "POST" and response.url.endswith("-" + decision)) as pending:
+        page.locator("#review-form button").click()
+    assert pending.value.ok, pending.value.text()
 
 
 def main():
@@ -37,7 +39,12 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--reviewed-text", action="store_true",
                         help="Also test the published synthetic report-text fixture")
+    parser.add_argument("--text-mode", choices=("lexical", "hybrid", "hybrid-rerank"), default="lexical")
+    parser.add_argument("--text-subject", default="H0000002")
+    parser.add_argument("--llm-draft", action="store_true", help="Use the configured synthetic extractive draft provider")
     args = parser.parse_args()
+    if (args.text_mode != "lexical" or args.llm_draft) and not args.reviewed_text:
+        parser.error("--text-mode and --llm-draft require --reviewed-text")
     args.output.mkdir(parents=True, exist_ok=True)
     base = args.base_url.rstrip("/")
     errors = []
@@ -67,9 +74,10 @@ def main():
         submit(page, "approval")
         expect(page.locator("#run-status")).to_have_text("\u5f85\u62a5\u544a\u7ec8\u5ba1", timeout=15000)
         expect(page.locator("#review-form")).to_be_hidden()
-        submit(stale, "approval")
-        expect(stale.locator("#report-error")).to_be_visible()
+        stale.bring_to_front()
+        expect(stale.locator("#run-status")).to_have_text("\u5f85\u62a5\u544a\u7ec8\u5ba1", timeout=15000)
         expect(stale.locator("#review-form")).to_be_hidden()
+        stale.close()
         page.goto(workspace)
         page.locator("#open-review").click()
         expect(page.locator(".report-claims li")).to_have_count(2)
@@ -106,18 +114,51 @@ def main():
         expect(page.locator("#export-report")).to_be_hidden()
         layout(page)
         page.screenshot(path=args.output / "workspace-mobile.png", full_page=True)
+        with page.expect_response(lambda response: "/events/stream" in response.url and response.ok):
+            new_report(page, base, "Review cancellation fixture", "H0000002")
+        expect(page.locator("#open-review")).to_be_visible()
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        page.locator("#cancel-report").click()
+        expect(page.locator("#cancel-report")).to_be_visible()
+        page.once("dialog", lambda dialog: dialog.accept())
+        page.locator("#cancel-report").click()
+        expect(page.locator("#run-status")).to_have_text("\u5df2\u53d6\u6d88")
+        expect(page.locator("#run-events li").last).to_contain_text("\u5df2\u53d6\u6d88")
+        expect(page.locator("#open-review")).to_be_hidden()
+        expect(page.locator("#export-report")).to_be_hidden()
+        layout(page)
+        page.screenshot(path=args.output / "cancelled-mobile.png", full_page=True)
         if args.reviewed_text:
             page.goto(f"{base}/reports.html")
             page.locator("#report-question").fill("\u9752\u77f3")
-            page.locator("#report-subjects").fill("H0000002")
+            page.locator("#report-subjects").fill(args.text_subject)
             checkbox = page.locator("#report-reviewed-text")
             expect(checkbox).to_be_visible()
             expect(checkbox).not_to_be_checked()
+            expect(page.locator("#report-text-mode")).to_be_hidden()
             checkbox.check()
+            if args.text_mode != "lexical":
+                selector = page.locator("#report-text-mode")
+                expect(selector).to_have_value("lexical")
+                expect(page.locator("#report-text-disclosure")).to_be_hidden()
+                selector.select_option(args.text_mode)
+                expect(page.locator("#report-text-disclosure")).to_be_visible()
+                layout(page)
+                page.screenshot(path=args.output / "report-ranking-mobile.png", full_page=True)
+            if args.llm_draft:
+                draft = page.locator("#report-llm-draft")
+                expect(draft).to_be_visible()
+                expect(draft).not_to_be_checked()
+                draft.check()
+                expect(page.locator("#report-draft-disclosure")).to_be_visible()
+                layout(page)
+                page.screenshot(path=args.output / "report-draft-opt-in.png", full_page=True)
             page.locator("#start-form button").click()
             page.locator("#open-review").click()
             text = page.locator(".report-reviewed-text details")
             expect(text).to_have_count(1)
+            if args.llm_draft:
+                expect(text.locator("summary")).to_contain_text("\u5f85\u53d1\u9001\u7ed9\u6a21\u578b")
             text.locator("summary").click()
             text.locator("button").click()
             expect(text.locator("[role=status]")).to_have_text("\u5df2\u6309\u5f15\u7528\u7248\u672c\u6838\u5bf9\u4e00\u81f4\u3002")
@@ -128,6 +169,13 @@ def main():
             page.locator("#back-report").click()
             page.locator("#open-review").click()
             expect(text).to_have_count(1)
+            if args.llm_draft:
+                expect(page.locator(".report-claims q")).to_have_count(1)
+                page.locator(".report-claims a").click()
+                expect(text).to_have_attribute("open", "")
+                expect(page.locator("#review-form")).to_be_visible()
+                layout(page)
+                page.screenshot(path=args.output / "report-draft-final-mobile.png", full_page=True)
             submit(page, "approval")
             page.locator("#back-report").click()
             with page.expect_download() as pending:
@@ -138,6 +186,13 @@ def main():
             appendix = artifact["report"]["reviewed_text"]
             source, = [item for item in artifact["evidence"] if item["id"] in appendix["citation_ids"]]
             assert source["source_version"] == appendix["text_release_id"]
+            strategies = {"lexical": "graph-lexical", "hybrid": "graph-rrf", "hybrid-rerank": "graph-rrf-rerank"}
+            assert appendix["strategy"] == strategies[args.text_mode]
+            if args.text_mode != "lexical":
+                assert appendix["ranking"]["mode"] == args.text_mode
+            if args.llm_draft:
+                assert artifact["report"]["draft_generation"]["mode"] == "extractive-v1"
+                assert artifact["report"]["claims"] == [{"text": source["text"], "citation_ids": [source["id"]]}]
         assert not errors, errors
     print("Report browser checks passed (1440x1000 and 390x844).")
 

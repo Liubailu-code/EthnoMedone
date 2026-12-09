@@ -55,7 +55,12 @@ def herb(identifier,limit=20):
     result=graph.read('herb',herb_id=identifier,context=context(),limit=1)
     if not result['items']:return None
     out=graph.read('compounds',herb_id=identifier,context=result['read_context'],limit=limit)
-    return {**result['items'][0]['item'],'compound_count':out['total'],'compounds':[r['item'] for r in out['items']],
+
+    return herb_detail(result['items'][0]['item'], out)
+
+
+def herb_detail(item, out):
+    return {**item,'compound_count':out['total'],'compounds':[r['item'] for r in out['items']],
         'read_context':out['read_context'],'truncated':out['truncated'],'next_cursor':out['next_cursor']}
 
 
@@ -82,8 +87,8 @@ def receipt(name,args,result):
         source='project-query-receipt',entity_id=next(iter(args.values())),source_version=result['release_id'],identity_level='not_applicable')
 
 
-def graph_tool(name,args,limit):
-    result=graph.read(name,context=context(),**args,limit=limit)
+def graph_tool(name,args,limit,*,read_context=None):
+    result=graph.read(name,context=read_context if read_context is not None else context(),**args,limit=limit)
     citations=[receipt(name,{**args,'limit':limit},result)]
     relations=[]
     if name in ('compounds','reverse_compound'):relations=[r['relation_id'] for r in result['items']]

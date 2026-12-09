@@ -83,6 +83,9 @@ QUERIES = {
 QUERIES['compare_page'] = QUERIES['compare'].replace('RETURN c.id AS id', "WITH c WHERE $after='' OR c.id>$after RETURN c.id AS id") + ' LIMIT $limit'
 QUERIES['compare_count'] = QUERIES['compare'].split('RETURN')[0] + 'RETURN count(c) AS total'
 QUERIES['herb'] = "MATCH (h:Herb {release_id:$release_id,id:$herb_id}) RETURN properties(h) AS item"
+QUERIES['herb_ids'] = """UNWIND $ids AS id
+    MATCH (h:Herb {release_id:$release_id,id:id})
+    RETURN h.id AS id ORDER BY id LIMIT $limit"""
 QUERIES['compounds_count'] = QUERIES['compounds'].split('WHERE')[0] + ' RETURN count(r) AS total'
 QUERIES['reverse_compound_count'] = QUERIES['reverse_compound'].split('WHERE')[0] + ' RETURN count(r) AS total'
 QUERIES['paths'] = """MATCH (h:Herb {release_id:$release_id,id:$herb_id})

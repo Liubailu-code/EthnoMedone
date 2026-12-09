@@ -15,6 +15,8 @@ from typing import Any
 
 import httpx
 
+from app import observability
+
 
 class ModelAdapterError(RuntimeError):
     """Base error for provider, contract, and budget failures."""
@@ -89,7 +91,12 @@ class ModelAdapter:
 
     def __init__(self, config: ModelConfig | None = None, *, client: httpx.Client | None = None):
         self.config = config or ModelConfig.from_env()
-        self._client = client
+        self._owns_client = client is None
+        self._client = client or httpx.Client(
+            timeout=self.config.timeout_seconds, follow_redirects=False,
+            limits=httpx.Limits(max_connections=self.config.max_concurrency,
+                                max_keepalive_connections=self.config.max_concurrency),
+        )
         self._semaphore = threading.BoundedSemaphore(self.config.max_concurrency)
         self._lock = threading.Lock()
         self._failure_count = 0
@@ -118,26 +125,34 @@ class ModelAdapter:
         with self._lock:
             self._failure_count = 0
 
-    def _request(self, operation: str, path: str, body: dict[str, Any]) -> AdapterResult:
+    def _request(self, operation: str, path: str, body: dict[str, Any], *, timeout: float | None = None) -> AdapterResult:
+        kind = "embedding" if operation == "embedding" else "generation" if operation == "chat" else "retriever"
+        with observability.span("model." + operation, kind, operation=operation) as note:
+            result = self._perform_request(operation, path, body, timeout=timeout)
+            estimate = result.cost_usd if self.config.input_cost_per_1k or self.config.output_cost_per_1k else None
+            note(status="ok", input_tokens=result.input_tokens, output_tokens=result.output_tokens, cost_usd=estimate)
+            return result
+
+    def _perform_request(self, operation: str, path: str, body: dict[str, Any], *, timeout: float | None = None) -> AdapterResult:
         if not self.configured:
             raise ModelAdapterError("model adapter is not configured")
         self._check_circuit()
         started = time.perf_counter()
         headers = {"Authorization": "Bearer " + self.config.api_key, "Content-Type": "application/json"}
         last_error: Exception | None = None
-        acquired = self._semaphore.acquire(timeout=self.config.timeout_seconds)
+        acquired = self._semaphore.acquire(timeout=max(0.01, timeout or self.config.timeout_seconds))
         if not acquired:
             raise BudgetExceeded("model concurrency budget exceeded")
         try:
             for attempt in range(self.config.max_retries + 1):
                 try:
-                    client = self._client or httpx.Client(timeout=self.config.timeout_seconds, follow_redirects=False)
-                    close_client = self._client is None
-                    try:
-                        response = client.post(self.config.base_url + path, headers=headers, json=body)
-                    finally:
-                        if close_client:
-                            client.close()
+                    remaining = (timeout or self.config.timeout_seconds) - (time.perf_counter() - started)
+                    if remaining <= 0:
+                        raise BudgetExceeded("model request deadline exceeded")
+                    request_options = {"headers": headers, "json": body}
+                    if isinstance(self._client, httpx.Client):
+                        request_options["timeout"] = remaining
+                    response = self._client.post(self.config.base_url + path, **request_options)
                     if response.status_code == 429 or response.status_code >= 500:
                         raise httpx.HTTPStatusError("retryable model response", request=response.request, response=response)
                     response.raise_for_status()
@@ -163,13 +178,17 @@ class ModelAdapter:
                     self._failure()
                     if attempt >= self.config.max_retries:
                         break
-                    time.sleep(min(2.0, 0.2 * (2**attempt)))
+                    remaining = (timeout or self.config.timeout_seconds) - (time.perf_counter() - started)
+                    if remaining <= 0:
+                        raise BudgetExceeded("model request deadline exceeded")
+                    time.sleep(min(2.0, 0.2 * (2**attempt), remaining))
             raise ModelAdapterError(f"{operation} provider request failed") from last_error
         finally:
             self._semaphore.release()
 
     def chat(self, messages: list[dict[str, Any]], *, tools: list[dict[str, Any]] | None = None,
-             temperature: float = 0.0, max_tokens: int | None = None) -> AdapterResult:
+             temperature: float = 0.0, max_tokens: int | None = None,
+             timeout: float | None = None) -> AdapterResult:
         if not isinstance(messages, list) or not messages:
             raise ModelAdapterError("messages must be a non-empty list")
         body: dict[str, Any] = {"model": self.config.model, "messages": messages,
@@ -177,7 +196,8 @@ class ModelAdapter:
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"
-        return self._request("chat", "/chat/completions", body)
+        return self._request("chat", "/chat/completions", body,
+                             timeout=max(0.05, float(timeout)) if timeout is not None else None)
 
     def embed(self, inputs: str | list[str], *, dimensions: int | None = None) -> AdapterResult:
         values = [inputs] if isinstance(inputs, str) else inputs
@@ -199,3 +219,29 @@ class ModelAdapter:
         """Create an explicitly marked offline/degraded result."""
         return AdapterResult(payload=payload or {}, operation=operation, elapsed_ms=0.0,
                              degraded=True, metadata={"reason": reason})
+
+    def close(self) -> None:
+        if self._owns_client:
+            self._client.close()
+
+
+_shared_adapters: dict[ModelConfig, ModelAdapter] = {}
+_shared_adapters_lock = threading.Lock()
+
+
+def shared_model_adapter(config: ModelConfig | None = None) -> ModelAdapter:
+    """Return one adapter per provider configuration for the process lifetime."""
+    config = config or ModelConfig.from_env()
+    with _shared_adapters_lock:
+        adapter = _shared_adapters.get(config)
+        if adapter is None:
+            adapter = _shared_adapters[config] = ModelAdapter(config)
+        return adapter
+
+
+def close_shared_model_adapters() -> None:
+    with _shared_adapters_lock:
+        adapters = list(_shared_adapters.values())
+        _shared_adapters.clear()
+    for adapter in adapters:
+        adapter.close()

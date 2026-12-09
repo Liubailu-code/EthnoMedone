@@ -3,6 +3,8 @@
 The local publisher installs a reviewed subset of a verified staging bundle into Neo4j. It does not modify the core relation projection, infer entity links, or make text available to the web client or agent.
 
 1. Start from a verified bundle. Review the source location, rights to use the selected content, safety classification, and entity IDs for each selected chunk. Use the current published core ID, not an old ID from a different dataset. Never include entries from `restricted_chunks.jsonl`.
+
+   Optional: run `python scripts/suggest_corpus_links.py <bundle> --output data/ingest-staging/candidates.json` against the intended Neo4j. It records the pinned core and identity releases, chunk hashes, exact alias matches, and ambiguity. Use `--core-release-id` and `--identity-release-id` to repeat a run. The output stays outside the immutable bundle, excludes restricted chunks and source text, and is not a review file. In particular, a single alias match is not proof that a chunk refers to that entity.
 2. Put the decision file in the ignored staging directory. Its JSON shape is:
 
 ```json
@@ -29,7 +31,9 @@ python scripts/publish_text_corpus.py data/ingest-staging/corpus-v1 data/ingest-
 
 4. From a trusted administrator shell with the intended Neo4j connection configured, append `--publish`. To replace an existing release, also pass `--expected-current text-...` with the observed text release ID. The selected chunks are the **entire** new release for that core, not an append. Historical published versions remain available by explicit ID; re-running an old manifest will not reactivate it.
 
-Publication requires between 1 and 500 chunk approvals, each linked to 1 to 8 distinct structured entities. Each release is limited to an 8 MiB serialized projection. A failed graph write or reconciliation rolls back text data and the current pointer together. Review decisions, hashes, and counts are stored in the release snapshot. This is a trusted operator workflow, not a license-verification service, authentication layer, or approval UI.
+Publication defaults to 500 approvals and an 8 MiB serialized projection. Each approved chunk must link to 1 to 8 distinct structured entities. After profiling on an isolated graph, set `ETHNOMED_TEXT_MAX_CHUNKS` to the same value in the admin and app environments (501 to 12,000, at most 64 MiB). This is a configurable ceiling, not a tested production capacity. A single row must fit in a 1 MiB write batch.
+
+The publisher installs a `building` snapshot and commits bounded document, chunk, and mention batches without exposing them to search. The final transaction reconciles the projection, tags chunks for the full-text index and publishes the snapshot only if the previous current release still matches. On failure the old release stays readable; unchanged input can resume an interrupted build. Failed or superseded builds can leave unpublished data in Neo4j and should not be treated as released or manually relabeled. Review decisions, hashes, and counts are stored in the snapshot. This is a trusted operator workflow, not a license-verification service, authentication layer, or approval UI.
 
 ## Text indexes
 
@@ -60,6 +64,8 @@ Import explicitly generated vectors with `python scripts/index_text_corpus.py im
 
 Use an explicit provider/model/revision identifier. One import must cover every approved chunk in a release for that model revision; retries are idempotent and changed vectors require a new revision. The shared cosine index supports different dimensions. The command does not generate embeddings, transmit text, or enable retrieval. The two optional indexes do not gate core graph readiness. See the Neo4j 5 [full-text](https://neo4j.com/docs/cypher-manual/5/indexes/search-indexes/full-text-indexes/) and [vector](https://neo4j.com/docs/cypher-manual/5/indexes/search-indexes/vector-indexes/) documentation.
 
+Embedding import sends bounded write statements in one atomic transaction so partial revisions do not enter the shared vector index. The file is capped at 40 MiB (128 MiB with the larger text budget) and 6,144,000 coordinates. Real provider generation and caching remain separate from import.
+
 ## Local retrieval
 
 Set `ETHNOMED_TEXT_RETRIEVAL=1` only on a trusted local server with a reviewed, indexed release. This enables the retrieval API only; it does not authorize sharing excerpts with a chat provider.
@@ -79,6 +85,21 @@ Set `ETHNOMED_AGENT_TEXT_SHARING=1` in addition to `ETHNOMED_TEXT_RETRIEVAL=1` o
 The tool searches the original question against the text release pinned at the start of the run. The model may narrow entity IDs, document types and result count, but cannot provide the query vector or override the release. Up to four excerpts of 400 characters are sent as labeled untrusted data per tool call. Retrieval strategy and coverage warnings are visible in the tool trace.
 
 Without a vector the tool uses lexical search. To use RRF hybrid search, add `"query_embedding": {"model_revision": "...", "query_vector": [...]}` to the `/api/research` request. The vector must represent the original question using the release's embedding model and dimension. The server neither generates that vector nor sends it to the chat provider. Hybrid failure does not switch the text tool to lexical search.
+
+## Report Ranking
+
+Reports remain graph-only by default. For reviewed excerpts, set `include_reviewed_text: true` in `POST /api/workflows/reports`; `text_mode` defaults to `lexical` and makes no model calls. The report options endpoint lists the modes enabled in the deployment, and the workspace displays the data-sharing boundary before submission.
+
+- `hybrid`: requires `ETHNOMED_TEXT_RETRIEVAL=1`, `ETHNOMED_QUERY_EMBEDDING_ENABLED=1`, and a configured `EMBEDDING_BASE_URL`, `EMBEDDING_MODEL`, `EMBEDDING_API_KEY`, `EMBEDDING_MODEL_REVISION`, and `EMBEDDING_DIMENSIONS`. Only the original guarded question (up to 300 characters) is sent to the encoder. The revision and dimension must match the corpus embeddings. The endpoint must use HTTPS or explicit loopback HTTP for local tests.
+- `hybrid-rerank`: also requires the independent reranking opt-in and provider configuration described below. Selecting this mode explicitly permits sending the question and up to 12 approved excerpts of at most 640 characters to the configured reranker. Enable it only when the selected corpus is authorized for that recipient.
+
+Both hybrid modes pin the provider configuration at creation and the text release before retrieval. Scope review and final review bind the ranking metadata, ordered excerpt IDs and their contents. Only the ranking metadata is stored, not the query vector or credentials. Provider, revision, and vector errors fail visibly; the report does not fall back to lexical search. Retrying an interrupted gathering step may repeat provider calls. The default deterministic template does not send excerpts to a chat model.
+
+## Model-Assisted Drafts
+
+The optional `draft_mode: "llm"` produces an extractive draft, not a paraphrased synthesis. It requires `include_reviewed_text: true`, `ETHNOMED_REPORT_DRAFT_SHARING=1`, the configured `LLM_*` provider, and `ETHNOMED_REPORT_ENGINE=langgraph` with PostgreSQL and a running Worker. Set the same configuration in the API and Worker environments. Enable it only for deployments whose reviewers can authorize sending the selected excerpts to that provider. It is independent of query embedding, reranking and Agent excerpt sharing.
+
+The scope review marks which complete excerpts will be sent (at most four, each at most 400 characters). The Worker rechecks the committed scope approval and the pinned model configuration before sending the original question and those excerpts, identified by temporary labels `E1` to `E4`. It does not send source IDs, locations, graph data or reviewer identities. It accepts only an ordered list of those labels and constructs the report from the local verbatim text. Final approval binds the output and is required for export. Invalid selections, absent eligible evidence, and provider errors fail visibly without falling back to a deterministic report. A model call that was already dispatched cannot be recalled by cancellation. An interrupted Worker may repeat an uncommitted call; the report ledger still commits at most one draft per checkpoint.
 
 ## Reranking and evaluation
 

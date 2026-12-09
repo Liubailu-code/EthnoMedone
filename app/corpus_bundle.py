@@ -22,9 +22,21 @@ def build_bundle(source: Path, output: Path) -> dict:
              sorted(p for p in source.rglob("*") if p.is_file() and p.suffix.lower() in SOURCE_SUFFIXES))
     if not files:
         raise ValueError("no supported corpus files")
+    return write_bundle(output, (_extract_file(source, path) for path in files))
+
+
+def _extract_file(source: Path, path: Path):
+    if source.is_dir() and not path.resolve(strict=True).is_relative_to(source):
+        raise ValueError("source file escapes the corpus directory")
+    name = path.name if source.is_file() else path.relative_to(source).as_posix()
+    yield from extract(path.read_bytes(), name)
+
+
+def write_bundle(output: Path, sources, *, pdf_source: dict | None = None) -> dict:
+    """Serialize trusted extractor output using the common staging format."""
     output.mkdir(parents=True, exist_ok=False)
     counts = Counter()
-    empty_sources = 0
+    source_count = empty_sources = 0
     with ExitStack() as stack:
         streams = {key: stack.enter_context((output / f"{key}.jsonl").open("wb")) for key in FILES}
 
@@ -32,12 +44,10 @@ def build_bundle(source: Path, output: Path) -> dict:
             streams[key].write(encode(row) + b"\n")
             counts[key] += 1
 
-        for path in files:
-            if source.is_dir() and not path.resolve(strict=True).is_relative_to(source):
-                raise ValueError("source file escapes the corpus directory")
-            name = path.name if source.is_file() else path.relative_to(source).as_posix()
+        for records in sources:
+            source_count += 1
             emitted = False
-            for doc, chunks in extract(path.read_bytes(), name):
+            for doc, chunks in records:
                 emitted = True
                 write("documents", doc)
                 for chunk in chunks:
@@ -47,9 +57,11 @@ def build_bundle(source: Path, output: Path) -> dict:
         raise ValueError("no supported corpus sections found")
     manifest = {
         "format": FORMAT, "chunker_version": VERSION, "status": "staging_only",
-        "source_files": len(files), "empty_sources": empty_sources,
+        "source_files": source_count, "empty_sources": empty_sources,
         "files": {key: {"count": counts[key], "sha256": file_hash(output / f"{key}.jsonl")} for key in FILES},
     }
+    if pdf_source is not None:
+        manifest["pdf_source"] = pdf_source
     manifest["bundle_id"] = stable_id("corpus", manifest)
     (output / "manifest.json").write_bytes(encode(manifest) + b"\n")
     return manifest
@@ -98,3 +110,20 @@ def verify_bundle(folder: Path) -> dict:
     if not documents or linked != documents.keys():
         raise ValueError("corpus contains missing or unlinked documents")
     return manifest
+
+
+def select_bundle_rows(folder: Path, manifest: dict, key: str, ids: set[str]) -> dict:
+    """Read chosen rows and recheck file integrity against the verified manifest."""
+    if key not in FILES:
+        raise ValueError("unknown corpus partition")
+    digest = hashlib.sha256()
+    rows = {}
+    with (folder / f"{key}.jsonl").open("rb") as stream:
+        for line in stream:
+            digest.update(line)
+            row = json.loads(line)
+            if row["id"] in ids:
+                rows[row["id"]] = row
+    if digest.hexdigest() != manifest["files"][key]["sha256"]:
+        raise ValueError(f"corpus {key} changed during approval validation")
+    return rows

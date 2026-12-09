@@ -1,4 +1,4 @@
-"""Approval-aware research workflow transitions shared by both report engines."""
+"""Approval-aware research workflow transitions."""
 
 from __future__ import annotations
 
@@ -10,10 +10,14 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Literal
 
-from app import hybrid_retrieval, service, tools
-from app.audit import REPORT_RUNNABLE_STATUSES, AuditConflict, AuditStore
+from app import graph, hybrid_retrieval, observability, query_embeddings, report_draft, service, tools
+from app.audit import REPORT_RUNNABLE_STATUSES, REPORT_WORKER_ENGINES, AuditConflict, AuditStore, ReportCheckpoint
 from app.corpus import VERSION as CORPUS_VERSION, extract
-from app.guards import inspect_input, validate_claims
+from app.guards import inspect_input, inspect_online_input, validate_claims
+from app.text_rerank import RerankUnavailable, configured_reranker
+
+ReportTextMode = Literal["lexical", "hybrid", "hybrid-rerank"]
+ReportDraftMode = Literal["deterministic", "llm"]
 
 
 class WorkflowError(RuntimeError):
@@ -41,10 +45,36 @@ class ResearchReportWorkflow:
     checkpoint_version = 2
     runnable = frozenset(REPORT_RUNNABLE_STATUSES)
     waiting = frozenset({"waiting_input", "waiting_scope_review", "waiting_final_review"})
+    terminal = frozenset({"completed", "failed", "rejected", "cancelled"})
 
     @staticmethod
     def reviewed_text_available() -> bool:
         return service.backend() == "neo4j" and hybrid_retrieval.enabled()
+
+    @classmethod
+    def reviewed_text_modes(cls) -> list[ReportTextMode]:
+        if not cls.reviewed_text_available():
+            return []
+        modes: list[ReportTextMode] = ["lexical"]
+        try:
+            query_embeddings.configured_encoder()
+        except hybrid_retrieval.RetrievalUnavailable:
+            return modes
+        modes.append("hybrid")
+        try:
+            cls._report_reranker()
+        except hybrid_retrieval.RetrievalUnavailable:
+            return modes
+        return [*modes, "hybrid-rerank"]
+
+    def llm_draft_available(self, engine: str) -> bool:
+        if engine not in REPORT_WORKER_ENGINES or self.store.backend != "postgresql" or not self.reviewed_text_available():
+            return False
+        try:
+            report_draft.configured_adapter()
+        except report_draft.DraftUnavailable:
+            return False
+        return True
 
     def __init__(self, store: AuditStore | None = None, *, max_subjects: int = 5, max_tool_calls: int = 16,
                  engine: str = "deterministic"):
@@ -55,27 +85,45 @@ class ResearchReportWorkflow:
 
     def start(self, question: str, *, subjects: list[str] | None = None,
               operation_key: str | None = None, release_id: str | None = None,
-              engine: str = "deterministic", include_reviewed_text: bool = False) -> dict[str, Any]:
+              engine: str = "deterministic", include_reviewed_text: bool = False,
+              text_mode: ReportTextMode = "lexical", draft_mode: ReportDraftMode = "deterministic") -> dict[str, Any]:
         if not isinstance(question, str) or not question.strip():
             raise WorkflowError("question is required")
-        if not inspect_input(question).allowed:
+        input_guard = inspect_online_input if draft_mode == "llm" or text_mode != "lexical" else inspect_input
+        if not input_guard(question).allowed:
             raise WorkflowError("question is outside the research report scope")
         subjects = self._subjects(subjects or [])
-        if engine not in {"deterministic", "langgraph"}:
+        if engine != "deterministic" and engine not in REPORT_WORKER_ENGINES:
             raise WorkflowError("Unknown report engine")
-        if engine == "langgraph":
+        if text_mode not in {"lexical", "hybrid", "hybrid-rerank"} or (text_mode != "lexical" and not include_reviewed_text):
+            raise WorkflowError("Hybrid ranking requires opt-in to reviewed text")
+        if draft_mode not in {"deterministic", "llm"} or (draft_mode == "llm" and not include_reviewed_text):
+            raise WorkflowError("Model drafting requires opt-in to reviewed text")
+        if draft_mode == "llm" and engine not in REPORT_WORKER_ENGINES:
+            raise WorkflowConflict("Model drafting requires the background report worker")
+        if engine in REPORT_WORKER_ENGINES:
             self.store.require_postgres()
         request = {"question": question.strip(), "subjects": subjects}
         if include_reviewed_text:
             if len(request["question"]) > 300:
                 raise WorkflowError("Reviewed text search requires a question of at most 300 characters")
             request["include_reviewed_text"] = True
+        if text_mode != "lexical":
+            request["text_mode"] = text_mode
+        if draft_mode == "llm":
+            request["draft_mode"] = draft_mode
         operation_key = operation_key or "report:" + _digest(request)
         existing = self.store.get_run_by_operation(operation_key)
         if existing:
-            return self._check_text_option(existing, include_reviewed_text)
+            return self._check_text_option(existing, include_reviewed_text, text_mode, draft_mode)
         if include_reviewed_text and not self.reviewed_text_available():
             raise WorkflowConflict("Reviewed text search is not enabled for reports on this backend")
+        ranking = None
+        if text_mode != "lexical":
+            ranking = {"mode": text_mode, "query_encoder": query_embeddings.configured_encoder().binding()}
+            if text_mode == "hybrid-rerank":
+                _, ranking["reranker_sha256"] = self._report_reranker()
+        drafting = report_draft.binding(report_draft.configured_adapter()) if draft_mode == "llm" else None
         run_id = uuid.uuid4().hex
         context = service.context()
         if context and release_id and release_id != context.core_release_id:
@@ -92,22 +140,28 @@ class ResearchReportWorkflow:
         }
         if include_reviewed_text:
             state["include_reviewed_text"] = True
+        if ranking is not None:
+            state["text_ranking"] = ranking
+        if drafting is not None:
+            state["draft_generation"] = drafting
         stored = self.store.create_run(
             run_id=run_id, operation_key=operation_key, workflow=self.name,
             state=state, release_id=state["release_id"], content_hash=_digest(state),
             event=("workflow_started", {"status": state["status"], "workflow": self.name}),
         )
-        return self._check_text_option(stored, include_reviewed_text)
+        return self._check_text_option(stored, include_reviewed_text, text_mode, draft_mode)
 
-    def _check_text_option(self, stored, requested):
+    def _check_text_option(self, stored, requested, text_mode, draft_mode):
         state = _operation_state(stored, self.name)
-        if bool(state.get("include_reviewed_text")) != requested:
-            raise WorkflowConflict("This operation key already belongs to a different evidence scope")
+        if (bool(state.get("include_reviewed_text")) != requested
+                or state.get("text_ranking", {}).get("mode", "lexical") != text_mode
+                or bool(state.get("draft_generation")) != (draft_mode == "llm")):
+            raise WorkflowConflict("This operation key already belongs to a different report configuration")
         return state
 
     def get(self, run_id: str) -> dict[str, Any] | None:
         row = self.store.get_run(run_id)
-        return row["state"] if row and row["workflow"] == self.name else None
+        return ReportCheckpoint(row) if row and row["workflow"] == self.name else None
 
     def _active_state(self, state):
         if state.get("checkpoint_version") != self.checkpoint_version:
@@ -139,16 +193,54 @@ class ResearchReportWorkflow:
             raise WorkflowError("report clarification cannot be empty")
         return self._save(before, {**before, "clarification": subjects}, "clarification_pending")
 
+    def cancel(self, run_id: str) -> dict[str, Any] | None:
+        before = self.get(run_id)
+        if before is None or before["status"] == "cancelled":
+            return before
+        self._active_state(before)
+        if before["status"] not in self.runnable | self.waiting:
+            raise WorkflowConflict("Report cannot be cancelled in its current state")
+        try:
+            return self._save(before, dict(before), "cancelled")
+        except WorkflowConflict:
+            latest = self.get(run_id)
+            if latest and latest["status"] == "cancelled":
+                return latest
+            raise
+
+    def retry_draft(self, run_id: str) -> dict:
+        before = self.get(run_id)
+        if before is None:
+            raise WorkflowError("unknown run")
+        self._active_state(before)
+        retryable_error = before.get("error") in {"draft_provider_unavailable", "retry_exhausted:draft_provider_unavailable"}
+        if (before["status"] != "failed" or not retryable_error
+                or not before.get("draft_generation") or self.report_engine(before) not in REPORT_WORKER_ENGINES):
+            raise WorkflowConflict("Report has no retryable failed draft")
+        state = dict(before)
+        state.pop("error")
+        state.pop("retry", None)
+        return self._save(before, state, "approved_scope", required_approval=self._checked_approval(before, "scope"))
+
     def _save(self, before, state, status, **kwargs) -> dict[str, Any]:
         state["status"] = status
         state["updated_at"] = time.time()
-        try:
-            self.store.transition_report(before, state, **kwargs)
-        except AuditConflict as exc:
-            raise WorkflowConflict(str(exc)) from exc
+        if not kwargs.get("attempt_count"):
+            state.pop("retry", None)
+            if status != "failed":
+                state.pop("error", None)
+        with observability.span("report.transition", "chain", run_id=state["run_id"], phase=before["status"],
+                                engine=self.report_engine(state)) as note:
+            try:
+                self.store.transition_report(before, state, **kwargs)
+            except AuditConflict as exc:
+                raise WorkflowConflict(str(exc)) from exc
+            note(status=status, tool_calls=state.get("tool_calls", 0))
         return state
 
     def _call(self, state, audits, name, args, *, reviewed_text=None):
+        if self.store.run_status(state["run_id"]) == "cancelled":
+            raise WorkflowConflict("Report was cancelled")
         if state["tool_calls"] >= self.max_tool_calls:
             raise WorkflowError("tool budget exceeded")
         started = time.perf_counter()
@@ -171,18 +263,43 @@ class ResearchReportWorkflow:
                 raise hybrid_retrieval.RetrievalUnavailable("No approved text release is published for this graph release")
             state["text_release_id"] = release
 
+    @staticmethod
+    def _report_reranker():
+        try:
+            reranker = configured_reranker()
+        except RerankUnavailable as exc:
+            raise hybrid_retrieval.RetrievalUnavailable(str(exc)) from None
+        config = reranker.adapter.config
+        return reranker, query_embeddings.provider_fingerprint(config.base_url, config.model)
+
     def _collect_reviewed_text(self, state, audits, entity_ids):
         if not self.reviewed_text_available():
             raise hybrid_retrieval.RetrievalUnavailable("Reviewed text search is disabled")
         release = state["text_release_id"]
+        ranking = state.get("text_ranking")
 
         def retrieve(args):
+            options, reranker = {}, None
+            if ranking:
+                encoder = query_embeddings.configured_encoder()
+                if encoder.binding() != ranking["query_encoder"]:
+                    raise hybrid_retrieval.RetrievalUnavailable("Query embedding configuration changed for this report")
+                if ranking["mode"] == "hybrid-rerank":
+                    reranker, fingerprint = self._report_reranker()
+                    if fingerprint != ranking["reranker_sha256"]:
+                        raise hybrid_retrieval.RetrievalUnavailable("Rerank configuration changed for this report")
+                embedding = encoder.encode(state["question"])
+                if self.store.run_status(state["run_id"]) == "cancelled":
+                    raise WorkflowConflict("Report was cancelled")
+                options = {"mode": "hybrid", "rerank": reranker is not None, **embedding.model_dump()}
             request = hybrid_retrieval.RetrievalRequest(query=state["question"], text_release_id=release,
-                                                        entity_ids=args.entity_ids, limit=args.limit)
-            result = hybrid_retrieval.search(request, context=state["read_context"])
+                                                        entity_ids=args.entity_ids, limit=args.limit, **options)
+            kwargs = {"reranker": reranker} if reranker else {}
+            result = hybrid_retrieval.search(request, context=state["read_context"], **kwargs)
             if result.get("status") != "ok" or result.get("text_release_id") != release:
                 raise hybrid_retrieval.RetrievalUnavailable("Pinned reviewed text search did not complete")
-            return {"status": "ok", "citations": result["items"], "strategy": result["strategy"],
+            metrics = {key: result[key] for key in ("dense_strategy", "rerank") if key in result} if ranking else {}
+            return {"status": "ok", "citations": result["items"], "strategy": result["strategy"], **metrics,
                     "coverage_warnings": result["coverage_warnings"]}
 
         result = self._call(state, audits, tools.REVIEWED_TEXT_TOOL, {"entity_ids": entity_ids, "limit": 4},
@@ -190,16 +307,61 @@ class ResearchReportWorkflow:
         state["reviewed_text"] = {"text_release_id": release, "strategy": result["strategy"],
                                   "coverage_warnings": result["coverage_warnings"],
                                   "citation_ids": [item["id"] for item in result["citations"]]}
+        if ranking:
+            state["reviewed_text"].update(ranking=ranking, dense_strategy=result.get("dense_strategy"))
+            if "rerank" in result:
+                state["reviewed_text"]["rerank"] = result["rerank"]
 
     def advance(self, run_id: str, *, clarification: list[str] | None = None) -> dict[str, Any]:
+        with observability.span("report.advance", "chain", run_id=run_id, engine=self.engine) as note:
+            try:
+                state = self._advance(run_id, clarification=clarification)
+            except hybrid_retrieval.RetrievalUnavailable as exc:
+                current = self.get(run_id)
+                if current is None:
+                    raise WorkflowError("unknown run") from exc
+                if self.report_engine(current) not in REPORT_WORKER_ENGINES:
+                    raise
+                state = dict(current)
+                state["error"] = type(exc).__name__
+                state = self._save(current, state, "failed", event_type="permanent_failure")
+            except (graph.GraphUnavailable, report_draft.DraftTransient) as exc:
+                current = self.get(run_id)
+                if current is None:
+                    raise WorkflowError("unknown run") from exc
+                if self.report_engine(current) not in REPORT_WORKER_ENGINES:
+                    raise
+                state = self._retry_or_fail(current, type(exc).__name__, str(exc))
+            note(status=state["status"])
+            return state
+
+    def _retry_or_fail(self, before, code: str, detail: str):
+        code = "draft_provider_unavailable" if code == "DraftTransient" else code
+        attempt = int(getattr(before, "attempt_count", 0)) + 1
+        max_attempts = int(getattr(before, "max_attempts", 4))
+        state = dict(before)
+        state["error"] = code
+        if attempt >= max_attempts:
+            state.pop("retry", None)
+            state["error"] = "retry_exhausted:" + code
+            return self._save(before, state, "failed", attempt_count=attempt, event_type="retry_exhausted")
+        delay = min(300.0, 2.0 ** max(0, attempt - 1)) + (hash(before["run_id"] + str(attempt)) % 1000) / 1000
+        state["retry"] = {"attempt": attempt, "max_attempts": max_attempts,
+                          "next_retry_at": time.time() + delay, "error": code}
+        state["error_detail"] = detail[:240]
+        return self._save(before, state, before["status"], attempt_count=attempt,
+                          next_retry_at=state["retry"]["next_retry_at"], event_type="retry_scheduled")
+
+    def _advance(self, run_id: str, *, clarification: list[str] | None = None) -> dict[str, Any]:
         state = self.get(run_id)
         if not state:
             raise WorkflowError("unknown run")
         status = state["status"]
-        if status in {"completed", "failed", "rejected", "waiting_scope_review", "waiting_final_review"}:
+        if status in self.terminal or status in {"waiting_scope_review", "waiting_final_review"}:
             return state
         self._active_state(state)
-        if self.report_engine(state) != self.engine:
+        state_engine = self.report_engine(state)
+        if state_engine != self.engine and not {state_engine, self.engine} <= REPORT_WORKER_ENGINES:
             raise WorkflowConflict("Report must be advanced by its configured engine")
         before = deepcopy(state)
         if status == "approved_scope":
@@ -227,6 +389,7 @@ class ResearchReportWorkflow:
                 self._pin_report_text(state)
             state["candidates"] = []
             state["evidence"] = []
+            state.pop("graph_evidence_collected", None)
             return self._save(before, state, "gathering")
         if status != "gathering":
             return state
@@ -234,32 +397,47 @@ class ResearchReportWorkflow:
         audits = []
         with service.request_scope(state["read_context"]):
             try:
-                candidates = {}
-                for subject in state["subjects"]:
-                    result = self._call(state, audits, "search_herbs", {"query": subject, "limit": 8})
-                    if result.get("resolution", "unique_exact") != "unique_exact" or len(result.get("items", [])) != 1:
-                        state["candidates"].append({"query": subject, "items": result.get("items", [])})
-                    else:
-                        entity = result["items"][0]
-                        candidates[entity["id"]] = entity
-                if not state["candidates"]:
-                    state["entities"] = list(candidates.values())
-                    state["entity_citations"] = {}
-                    for hid in candidates:
-                        from_entity = []
-                        for name, limit in (("get_compounds", 20), ("get_targets", 10)):
-                            out = self._call(state, audits, name, {"herb_id": hid, "limit": limit})
-                            from_entity.extend(item["id"] for item in out.get("citations", []))
-                        state["entity_citations"][hid] = list(dict.fromkeys(from_entity))
-                    if state.get("include_reviewed_text"):
-                        self._collect_reviewed_text(state, audits, list(candidates))
+                if not state.get("graph_evidence_collected"):
+                    self._collect_graph(state, audits)
+                    if state["candidates"]:
+                        return self._save(before, state, "waiting_input", tool_audits=audits)
+                    if state.get("include_reviewed_text") and state_engine in REPORT_WORKER_ENGINES:
+                        state["graph_evidence_collected"] = True
+                        return self._save(before, state, "gathering", tool_audits=audits, event_type="graph_evidence_collected")
+                if state.get("include_reviewed_text"):
+                    self._collect_reviewed_text(state, audits, [entity["id"] for entity in state["entities"]])
+            except WorkflowConflict:
+                raise
             except WorkflowError as exc:
                 state["error"] = str(exc)
                 return self._save(before, state, "failed", tool_audits=audits)
-        if state["candidates"]:
-            return self._save(before, state, "waiting_input", tool_audits=audits)
+        if state.get("draft_generation"):
+            state["draft_candidate_ids"] = list(report_draft.candidates(state))
+            if not state["draft_candidate_ids"]:
+                state["error"] = "draft_no_eligible_evidence"
+                return self._save(before, state, "failed", tool_audits=audits)
         state["scope_hash"] = self._review_hash(state, "scope")
         return self._save(before, state, "waiting_scope_review", tool_audits=audits)
+
+    def _collect_graph(self, state, audits):
+        entities = {}
+        for subject in state["subjects"]:
+            result = self._call(state, audits, "search_herbs", {"query": subject, "limit": 8})
+            items = result.get("items", [])
+            if result.get("resolution", "unique_exact") != "unique_exact" or len(items) != 1:
+                state["candidates"].append({"query": subject, "items": items})
+            else:
+                entities[items[0]["id"]] = items[0]
+        if state["candidates"]:
+            return
+        state["entities"] = list(entities.values())
+        state["entity_citations"] = {}
+        for herb_id in entities:
+            citation_ids = []
+            for name, limit in (("get_compounds", 20), ("get_targets", 10)):
+                result = self._call(state, audits, name, {"herb_id": herb_id, "limit": limit})
+                citation_ids.extend(item["id"] for item in result.get("citations", []))
+            state["entity_citations"][herb_id] = list(dict.fromkeys(citation_ids))
 
     @staticmethod
     def _review_hash(state, gate):
@@ -271,6 +449,8 @@ class ResearchReportWorkflow:
             ids = set(appendix["citation_ids"])
             approval.update(text_release_id=state["text_release_id"], reviewed_text=appendix,
                             excerpts=[item for item in state["evidence"] if item["id"] in ids])
+        if state.get("draft_generation"):
+            approval.update(draft_generation=state["draft_generation"], draft_candidate_ids=state["draft_candidate_ids"])
         return _digest(approval)
 
     def _checked_approval(self, state, gate):
@@ -312,18 +492,41 @@ class ResearchReportWorkflow:
 
     def _generate(self, before, state, required_approval):
         evidence = {item["id"]: item for item in state.get("evidence", []) if isinstance(item, dict) and item.get("id")}
-        claims = []
-        for entity in state.get("entities", []):
-            claims.append({"text": f"当前发布范围收录药材 {entity.get('name', entity.get('id'))}（{entity.get('id')}）。",
-                           "citation_ids": state["entity_citations"].get(entity["id"], [])[:1]})
-        payload = {"claims": claims, "limitations": ["数据库关联不代表临床疗效或因果机制。"]}
-        checked, used, violations = validate_claims(payload, evidence, tool_results=state.get("trace", []))
+        limitations = ["数据库关联不代表临床疗效或因果机制。"]
+        drafting = state.get("draft_generation")
+        if drafting:
+            excerpts = report_draft.candidates(state)
+            if list(excerpts) != state["draft_candidate_ids"]:
+                raise WorkflowConflict("Approved draft candidates changed")
+            try:
+                adapter = report_draft.configured_adapter()
+                if report_draft.binding(adapter) != drafting:
+                    raise report_draft.DraftUnavailable("Report draft configuration changed")
+                self.store.require_report_approval(before, required_approval)
+                claims = report_draft.select(adapter, state["question"], excerpts)
+            except AuditConflict as exc:
+                raise WorkflowConflict(str(exc)) from exc
+            except report_draft.DraftTransient:
+                raise
+            except (report_draft.DraftUnavailable, report_draft.DraftRejected) as exc:
+                state["error"] = "draft_provider_unavailable" if isinstance(exc, report_draft.DraftUnavailable) else str(exc)
+                return self._save(before, state, "failed", required_approval=required_approval)
+            limitations.append("模型仅选择已审核原文；摘录不代表平台结论或临床建议。")
+        else:
+            claims = [{"text": f"当前发布范围收录药材 {entity.get('name', entity.get('id'))}（{entity.get('id')}）。",
+                       "citation_ids": state["entity_citations"].get(entity["id"], [])[:1]}
+                      for entity in state.get("entities", [])]
+        payload = {"claims": claims, "limitations": limitations}
+        checked, used, violations = validate_claims(payload, evidence, tool_results=state.get("trace", []),
+                                                   extractive_only=bool(drafting))
         if violations:
             state["error"] = ";".join(violations)
             return self._save(before, state, "failed", required_approval=required_approval)
         state["report"] = {"title": "科研证据调研报告（草稿）", "claims": checked,
                             "limitations": payload["limitations"], "citation_ids": used,
                             "release_id": state["release_id"], "read_context": state["read_context"], "generated_at": time.time()}
+        if drafting:
+            state["report"].update(title="科研证据摘编（草稿）", draft_generation=drafting)
         if state.get("include_reviewed_text"):
             appendix = state["reviewed_text"]
             state["report"]["reviewed_text"] = appendix

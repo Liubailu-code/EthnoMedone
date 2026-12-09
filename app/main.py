@@ -1,5 +1,8 @@
+import asyncio
 import json
 import os
+import time
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -8,14 +11,16 @@ from fastapi import FastAPI, HTTPException, Header, Query, Request, Depends
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
+from starlette.concurrency import run_in_threadpool
 
 from app import agent, repository, retrieval, graph, service, entity_resolution, evidence as graph_evidence
 from app.config import ROOT, llm_configured
 from app.audit import AuditStore, AuditUnavailable
 from app.corpus import SOURCE_SUFFIXES
 from app.interactive_agent import InteractiveResearchAgent, langgraph_available
-from app import hybrid_retrieval
-from app.workflows import IngestionWorkflow, ResearchReportWorkflow, WorkflowConflict, WorkflowError
+from app.model_adapter import close_shared_model_adapters
+from app import hybrid_retrieval, report_draft
+from app.workflows import IngestionWorkflow, ReportDraftMode, ReportTextMode, ResearchReportWorkflow, WorkflowConflict, WorkflowError
 
 
 class AskRequest(BaseModel):
@@ -27,6 +32,7 @@ class AskRequest(BaseModel):
 
 class ResearchRequest(AskRequest):
     query_embedding: hybrid_retrieval.QueryEmbedding | None = None
+    text_release_id: hybrid_retrieval.TextId | None = None
 
 
 class ResearchWorkflowRequest(BaseModel):
@@ -35,6 +41,8 @@ class ResearchWorkflowRequest(BaseModel):
     subjects: list[str] = Field(default_factory=list, max_length=5)
     operation_key: str | None = Field(default=None, max_length=200)
     include_reviewed_text: StrictBool = False
+    text_mode: ReportTextMode = "lexical"
+    draft_mode: ReportDraftMode = "deterministic"
 
 
 class WorkflowResumeRequest(BaseModel):
@@ -67,6 +75,8 @@ ingestion_workflow = IngestionWorkflow(audit_store if audit_store.backend == "sq
 @asynccontextmanager
 async def lifespan(app):
     yield
+    close_shared_model_adapters()
+    audit_store.close()
     graph.close()
 
 
@@ -311,9 +321,21 @@ def ask(body: AskRequest):
 @app.post("/api/research")
 def research(body: ResearchRequest, ctx: dict = Depends(read_versions)):
     """Run the upgraded controlled Agent while retaining /api/ask compatibility."""
-    return InteractiveResearchAgent().run(body.question.strip(), mode=body.mode, top_k=body.top_k,
-                                          query_embedding=body.query_embedding,
-                                          read_context={key: value for key, value in ctx.items() if value})
+    run_id = uuid.uuid4().hex
+    try:
+        result = InteractiveResearchAgent().run(body.question.strip(), mode=body.mode, top_k=body.top_k, run_id=run_id,
+                                                query_embedding=body.query_embedding,
+                                                text_release_id=body.text_release_id,
+                                                read_context={key: value for key, value in ctx.items() if value})
+    except InvalidContext:
+        audit_store.record_research({"run_id": run_id, "mode": body.mode, "status": "refused", "degraded": False,
+                                     "guard": {"category": "context", "reason": "invalid_context"}})
+        raise
+    audit_store.record_research(result)
+    if (result.get("status") == "refused" and result.get("guard", {}).get("category") == "availability"
+            and result.get("guard", {}).get("reason") != "judge_unavailable"):
+        raise HTTPException(503, result.get("answer") or "研究服务暂时不可用")
+    return result
 
 
 @app.post("/api/workflows/reports")
@@ -323,10 +345,13 @@ def start_report(body: ResearchWorkflowRequest):
         if engine not in {"deterministic", "langgraph"}:
             raise AuditUnavailable("Invalid ETHNOMED_REPORT_ENGINE configuration")
         state = report_workflow.start(body.question, subjects=body.subjects, operation_key=body.operation_key, engine=engine,
-                                      include_reviewed_text=body.include_reviewed_text)
+                                      include_reviewed_text=body.include_reviewed_text, text_mode=body.text_mode,
+                                      draft_mode=body.draft_mode)
         if state["status"] == "planning" and report_workflow.report_engine(state) == "deterministic" and not body.include_reviewed_text:
             return report_workflow.advance(state["run_id"])
         return state
+    except (graph.GraphUnavailable, hybrid_retrieval.RetrievalUnavailable, report_draft.DraftUnavailable) as exc:
+        raise HTTPException(503, str(exc)) from exc
     except WorkflowConflict as exc:
         raise HTTPException(409, str(exc)) from exc
     except WorkflowError as exc:
@@ -335,7 +360,9 @@ def start_report(body: ResearchWorkflowRequest):
 
 @app.get("/api/workflows/reports/options")
 def report_options():
-    return {"reviewed_text_enabled": report_workflow.reviewed_text_available()}
+    modes = report_workflow.reviewed_text_modes()
+    return {"reviewed_text_enabled": bool(modes), "reviewed_text_modes": modes,
+            "llm_draft_enabled": report_workflow.llm_draft_available(os.getenv("ETHNOMED_REPORT_ENGINE", "deterministic"))}
 
 
 @app.get("/api/workflows/reports/{run_id}")
@@ -350,12 +377,34 @@ def report_status(run_id: str):
 def resume_report(run_id: str, body: WorkflowResumeRequest):
     try:
         return report_workflow.request_resume(run_id, clarification=body.clarification or None)
-    except hybrid_retrieval.RetrievalUnavailable as exc:
+    except (graph.GraphUnavailable, hybrid_retrieval.RetrievalUnavailable, report_draft.DraftUnavailable) as exc:
         raise HTTPException(503, str(exc)) from exc
     except WorkflowConflict as exc:
         raise HTTPException(409, str(exc)) from exc
     except WorkflowError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/api/workflows/reports/{run_id}/retry-draft")
+def retry_report_draft(run_id: str):
+    """Requeue a transient draft-provider failure under the existing scope approval."""
+    try:
+        return report_workflow.retry_draft(run_id)
+    except WorkflowConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except WorkflowError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/api/workflows/reports/{run_id}/cancel")
+def cancel_report(run_id: str):
+    try:
+        state = report_workflow.cancel(run_id)
+    except WorkflowConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if state is None:
+        raise HTTPException(404, "未找到报告工作流")
+    return state
 
 
 @app.post("/api/workflows/reports/{run_id}/scope-approval")
@@ -391,28 +440,59 @@ def reject_report(run_id: str, gate: Literal["scope", "final"], body: ReportReje
 
 @app.get("/api/workflows/{run_id}/events")
 def workflow_events(run_id: str, after: int = Query(default=0, ge=0), limit: int = Query(default=200, ge=1, le=1000)):
-    return {"events": _event_store(run_id).replay_events(run_id, after=after, limit=limit)}
+    store, _ = _event_run(run_id)
+    return {"events": store.replay_events(run_id, after=after, limit=limit)}
 
 
-def _event_store(run_id: str) -> AuditStore:
-    if audit_store.get_run(run_id):
-        return audit_store
+def _event_run(run_id: str) -> tuple[AuditStore, dict]:
+    row = audit_store.get_run(run_id)
+    if row:
+        return audit_store, row
     local_store = ingestion_workflow.store
     if local_store is not audit_store:
         row = local_store.get_run(run_id)
         if row and row["workflow"] == ingestion_workflow.name:
-            return local_store
+            return local_store, row
     raise HTTPException(404, "未找到工作流记录")
+
+
+_EVENT_BATCH = 200
+_EVENT_POLL_SECONDS = 1
+_EVENT_HEARTBEAT_SECONDS = 10
+_EVENT_WINDOW_SECONDS = 30
 
 
 @app.get("/api/workflows/{run_id}/events/stream")
 def workflow_event_stream(run_id: str, after: int = Query(default=0, ge=0, le=2**63 - 1),
-                          last_event_id: int | None = Header(default=None, ge=0, le=2**63 - 1)):
-    events = _event_store(run_id).replay_events(run_id, after=max(after, last_event_id or 0))
+                          last_event_id: int | None = Header(default=None, ge=0, le=2**63 - 1),
+                          follow: bool = True):
+    store, row = _event_run(run_id)
+    follow = follow and row["workflow"] == report_workflow.name
 
-    def stream():
-        for event in events:
-            yield f"id: {event['sequence']}\nevent: {event['type']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+    async def stream():
+        cursor = max(after, last_event_id or 0)
+        expires = time.monotonic() + _EVENT_WINDOW_SECONDS
+        heartbeat = time.monotonic() + _EVENT_HEARTBEAT_SECONDS
+        while True:
+            # A terminal status observed before replay guarantees its event is already committed.
+            status = await run_in_threadpool(store.run_status, run_id) if follow else None
+            events = await run_in_threadpool(store.replay_events, run_id, cursor, _EVENT_BATCH)
+            for event in events:
+                cursor = event["sequence"]
+                yield f"id: {cursor}\nevent: {event['type']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+            now = time.monotonic()
+            if now >= expires:
+                return
+            if len(events) == _EVENT_BATCH:
+                continue
+            if not follow or status is None or status in report_workflow.terminal:
+                return
+            if events:
+                heartbeat = now + _EVENT_HEARTBEAT_SECONDS
+            elif now >= heartbeat:
+                yield ": keep-alive\n\n"
+                heartbeat = now + _EVENT_HEARTBEAT_SECONDS
+            await asyncio.sleep(min(_EVENT_POLL_SECONDS, expires - now))
 
     return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 

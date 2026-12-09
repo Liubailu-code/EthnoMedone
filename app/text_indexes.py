@@ -2,6 +2,7 @@
 import json
 import math
 import struct
+from itertools import zip_longest
 from pathlib import Path
 from typing import Annotated
 
@@ -10,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StringConstraint
 
 from app import graph
 from app.corpus import encode, sha256
-from app.text_release import resolve_text
+from app.text_release import DEFAULT_TEXT_CHUNKS, MAX_TEXT_CHUNKS, resolve_text, text_chunk_budget
 
 FULLTEXT = "published_text_fulltext_v1"
 VECTOR = "published_text_vector_v1"
@@ -42,10 +43,12 @@ class EmbeddingBundle(BaseModel):
     text_release_id: str = Field(pattern=r"^text-[0-9a-f]{32}$")
     model_revision: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
     dimensions: int = Field(ge=1, le=4096, strict=True)
-    rows: list[EmbeddingRow] = Field(min_length=1, max_length=500)
+    rows: list[EmbeddingRow] = Field(min_length=1, max_length=MAX_TEXT_CHUNKS)
 
     @model_validator(mode="after")
     def check_vectors(self):
+        if len(self.rows) * self.dimensions > MAX_TEXT_CHUNKS * 512:
+            raise ValueError("embedding bundle exceeds the coordinate budget")
         if len({row.chunk_id for row in self.rows}) != len(self.rows):
             raise ValueError("duplicate embedding chunk ID")
         for row in self.rows:
@@ -69,10 +72,11 @@ def validate_cosine_vector(vector: list[float]) -> None:
 
 
 def load_embeddings(path: Path) -> EmbeddingBundle:
+    budget = 40 if text_chunk_budget() == DEFAULT_TEXT_CHUNKS else 128
     with path.open("rb") as stream:
-        payload = stream.read(40 * 1024 * 1024 + 1)
-    if len(payload) > 40 * 1024 * 1024:
-        raise ValueError("embedding file exceeds the 40 MiB input budget")
+        payload = stream.read(budget * 1024 * 1024 + 1)
+    if len(payload) > budget * 1024 * 1024:
+        raise ValueError(f"embedding file exceeds the {budget} MiB input budget")
     return EmbeddingBundle.model_validate_json(payload)
 
 
@@ -137,24 +141,30 @@ def prepare_fulltext(core_release_id: str, text_release_id: str) -> dict:
 
 
 def import_embeddings(core_release_id: str, bundle: EmbeddingBundle) -> dict:
+    if len(bundle.rows) > text_chunk_budget():
+        raise ValueError("embedding rows exceed the configured text release budget")
     incoming = sorted(bundle.rows, key=lambda row: row.chunk_id)
     rows = [{"chunk_id": row.chunk_id, "content_hash": row.content_hash, "embedding": row.vector,
              "embedding_sha256": sha256(encode(row.vector)), "dimensions": bundle.dimensions} for row in incoming]
     params = {"id": bundle.text_release_id, "model": bundle.model_revision}
 
-    @unit_of_work(timeout=30)
+    @unit_of_work(timeout=60)
     def write(tx):
         approved = _approved_release(tx, core_release_id, bundle.text_release_id)
         if approved != [{"id": row.chunk_id, "hash": row.content_hash} for row in incoming]:
             raise ValueError("embedding IDs and content hashes must match the complete approved release")
-        tx.run("""UNWIND $rows AS row
-            MERGE (e:ChunkEmbedding {release_id:$id,model_revision:$model,chunk_id:row.chunk_id})
-            ON CREATE SET e += row""", **params, rows=rows).consume()
-        actual = [row["item"] for row in tx.run("""MATCH (e:ChunkEmbedding {release_id:$id,model_revision:$model})
-            RETURN properties(e) AS item ORDER BY e.chunk_id""", params)]
-        expected = [{**row, "release_id": params["id"], "model_revision": params["model"]} for row in rows]
-        if actual != expected:
-            raise ValueError("embedding revision already exists with different content")
+        batch_size = min(250, 65_536 // bundle.dimensions)
+        for start in range(0, len(rows), batch_size):
+            tx.run("""UNWIND $rows AS row
+                MERGE (e:ChunkEmbedding {release_id:$id,model_revision:$model,chunk_id:row.chunk_id})
+                ON CREATE SET e += row""", **params, rows=rows[start:start + batch_size]).consume()
+        actual = tx.run("""MATCH (e:ChunkEmbedding {release_id:$id,model_revision:$model})
+            RETURN properties(e) AS item ORDER BY e.chunk_id""", params)
+        for record, row in zip_longest(actual, rows):
+            if record is None or row is None or record["item"] != {
+                **row, "release_id": params["id"], "model_revision": params["model"]
+            }:
+                raise ValueError("embedding revision already exists with different content")
 
     with graph.session() as handle:
         states = handle.execute_read(index_status)

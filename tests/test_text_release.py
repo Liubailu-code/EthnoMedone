@@ -1,5 +1,6 @@
 import json
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from uuid import uuid4
@@ -112,3 +113,111 @@ def test_publish_rolls_back_bad_links_and_never_repoints_on_replay(tmp_path):
     assert len(results) == 1
     with graph.session() as handle:
         assert handle.execute_read(read_current)["id"] == results[0]["release_id"]
+
+
+def test_text_limits_keep_default_and_bound_transaction_batches(monkeypatch):
+    from app import text_release
+
+    monkeypatch.delenv("ETHNOMED_TEXT_MAX_CHUNKS", raising=False)
+    assert text_release.text_chunk_budget() == 500
+    monkeypatch.setenv("ETHNOMED_TEXT_MAX_CHUNKS", "20000")
+    with pytest.raises(ValueError, match="ETHNOMED_TEXT_MAX_CHUNKS"):
+        text_release.text_chunk_budget()
+    monkeypatch.setattr(text_release, "_MAX_BATCH_ROWS", 2)
+    monkeypatch.setattr(text_release, "_MAX_BATCH_BYTES", 32)
+    rows = [{"x": "a"}, {"x": "b"}, {"x": "012345678901"}, {"x": "012345678901"}]
+    assert list(text_release._batches(rows)) == [rows[:2], rows[2:3], rows[3:]]
+    with pytest.raises(ValueError, match="batch byte budget"):
+        list(text_release._batches([{"x": "a" * 32}]))
+
+
+@pytest.mark.skipif(os.getenv("ETHNOMED_GRAPH_TESTS") != "1", reason="Requires isolated synthetic Neo4j")
+def test_large_release_retry_only_indexes_after_reconciliation(tmp_path, monkeypatch):
+    from app import graph, hybrid_retrieval as hybrid, text_release
+    from app.text_indexes import EmbeddingBundle, FULLTEXT, VECTOR, ensure_indexes, import_embeddings
+    from scripts.synthetic_demo import generate, install
+
+    fixture = tmp_path / "fixture"
+    v1, _ = generate(fixture)
+    install(fixture)
+    core = v1["core_release_id"]
+    marker = "fixture" + uuid4().hex
+    count = 2_100
+    source = tmp_path / "large.json"
+    source.write_text(json.dumps([{"chinese_common_name": f"Fixture {i}",
+                                   "textual_research": f"Synthetic {marker} record {i}"}
+                                  for i in range(count)]), encoding="utf-8")
+    folder = tmp_path / "corpus"
+    manifest = build_bundle(source, folder)
+    chunks = [json.loads(line) for line in (folder / "chunks.jsonl").read_bytes().splitlines()]
+    review = CorpusReview.model_validate({
+        "bundle_id": manifest["bundle_id"], "core_release_id": core, "reviewer": "Synthetic reviewer",
+        "approved_chunks": [{"chunk_id": chunk["id"], "content_hash": chunk["content_hash"],
+                             "entity_ids": ["H0000001"], "use_basis": "Synthetic fixture"} for chunk in chunks],
+    })
+    monkeypatch.delenv("ETHNOMED_TEXT_MAX_CHUNKS", raising=False)
+    with pytest.raises(ValueError, match="configured text release budget"):
+        prepare_release(folder, review)
+    monkeypatch.setenv("ETHNOMED_TEXT_MAX_CHUNKS", "3000")
+    release = prepare_release(folder, review)["release_id"]
+    assert ensure_indexes() == {FULLTEXT: "ONLINE", VECTOR: "ONLINE"}
+
+    def current(tx):
+        state = resolve_text(tx, core)
+        return state["id"] if state else None
+
+    def indexed(tx):
+        return tx.run("""CALL db.index.fulltext.queryNodes($index,$marker)
+            YIELD node RETURN count(node) AS total""", index=FULLTEXT, marker=marker).single()["total"]
+
+    with graph.session() as handle:
+        previous = handle.execute_read(current)
+    with monkeypatch.context() as edited:
+        def interrupted(*_):
+            raise RuntimeError("injected finalization failure")
+
+        edited.setattr(text_release, "_verify_projection", interrupted)
+        with pytest.raises(RuntimeError, match="injected finalization failure"):
+            publish(folder, review, expected_current=previous)
+    with graph.session() as handle:
+        assert handle.execute_read(current) == previous
+        assert handle.execute_read(indexed) == 0
+        with pytest.raises(InvalidContext):
+            handle.execute_read(resolve_text, core, release)
+
+    start = time.monotonic()
+    result = publish(folder, review, expected_current=previous)
+    publish_ms = round((time.monotonic() - start) * 1_000, 1)
+    assert result["counts"] == {"documents": count, "chunks": count, "mentions": count}
+    assert publish(folder, review)["already_published"]
+    with graph.session() as handle:
+        assert handle.execute_read(current) == release
+        assert handle.execute_read(indexed) == count
+
+    vector = [1.0] + [0.0] * 511
+    vectors = EmbeddingBundle.model_validate({"text_release_id": release, "model_revision": "synthetic-512",
+        "dimensions": len(vector), "rows": [{"chunk_id": row["id"], "content_hash": row["content_hash"],
+                                               "vector": vector} for row in chunks]})
+    start = time.monotonic()
+    assert import_embeddings(core, vectors)["embeddings"] == count
+    embedding_ms = round((time.monotonic() - start) * 1_000, 1)
+    found = hybrid.search(hybrid.RetrievalRequest(query=marker, mode="hybrid", text_release_id=release,
+                          model_revision=vectors.model_revision, query_vector=vector), context={"core_release_id": core})
+    assert found["scope_chunks"] == count and found["items"]
+    assert found["dense_strategy"] == "ann_postfiltered"
+    assert "ann_filtered_coverage" in found["coverage_warnings"]
+
+    def profile(tx):
+        result = tx.run("PROFILE " + hybrid._SCOPED, core=core, release=release,
+                        entities=["H0000001"], kinds=["book_json"], bound=3001)
+        assert len(list(result)) == count
+        summary = result.consume()
+
+        def db_hits(node):
+            return node.get("dbHits", 0) + sum(db_hits(child) for child in node.get("children", []))
+
+        return {"db_hits": db_hits(summary.profile), "server_consume_ms": summary.result_consumed_after}
+
+    with graph.session() as handle:
+        print(json.dumps({"dataset": "synthetic", "chunks": count, "resume_publish_ms": publish_ms,
+                          "embedding_import_ms": embedding_ms, "filtered_scope": handle.execute_read(profile)}))

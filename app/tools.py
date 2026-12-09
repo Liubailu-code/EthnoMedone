@@ -1,8 +1,21 @@
 """One registry shared by the deterministic workflow and optional LLM."""
 from typing import Literal
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from app import entity_details, entity_resolution, graph_analysis, hybrid_retrieval, repository, retrieval, service
+from app import entity_details, entity_resolution, evidence, graph_analysis, hybrid_retrieval, observability, repository, retrieval, service
+
+_observer = ContextVar("local_evaluation_tool_observer", default=None)
+
+
+@contextmanager
+def observe_evaluation_tools(callback):
+    token = _observer.set(callback)
+    try:
+        yield
+    finally:
+        _observer.reset(token)
 
 
 class QueryArgs(BaseModel):
@@ -81,17 +94,25 @@ class CompoundArgs(BaseModel):
 
 
 def graph_compounds(args):
-    from app import service
-    herb=service.herb(args.herb_id,args.limit)
-    if not herb:return {'error':'unknown_herb','citations':[]}
-    return {**service.graph_tool('compounds',{'herb_id':args.herb_id},args.limit),'herb':herb}
+    from app import graph
+
+    herb = graph.read("herb", herb_id=args.herb_id, context=service.context(), limit=1)
+    if not herb["items"]:
+        return {"error": "unknown_herb", "citations": []}
+    result = service.graph_tool("compounds", {"herb_id": args.herb_id}, args.limit, read_context=herb["read_context"])
+    return {**result, "herb": service.herb_detail(herb["items"][0]["item"], result)}
 
 
 def graph_compare(args):
-    from app import service
-    if args.first_id==args.second_id or not service.herb(args.first_id,1) or not service.herb(args.second_id,1):
-        raise ValueError('比较需要两个不同且存在的药材ID')
-    return service.graph_tool('compare',{'first_id':args.first_id,'second_id':args.second_id},args.limit)
+    from app import graph
+
+    if args.first_id == args.second_id:
+        raise ValueError("比较需要两个不同且存在的药材ID")
+    herbs = graph.read("herb_ids", ids=[args.first_id, args.second_id], context=service.context(), limit=2)
+    if len(herbs["items"]) != 2:
+        raise ValueError("比较需要两个不同且存在的药材ID")
+    return service.graph_tool("compare", {"first_id": args.first_id, "second_id": args.second_id},
+                              args.limit, read_context=herbs["read_context"])
 
 
 class ResolveEntityArgs(QueryArgs):
@@ -191,8 +212,54 @@ REVIEWED_TEXT_TOOL = "search_evidence_hybrid"
 class ReviewedTextArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
     entity_ids: list[hybrid_retrieval.EntityId] = Field(default_factory=list, max_length=8)
-    doc_kinds: list[hybrid_retrieval.DocKind] = Field(default_factory=list, max_length=3)
+    doc_kinds: list[hybrid_retrieval.DocKind] = Field(default_factory=list, max_length=4)
     limit: int = Field(default=4, ge=1, le=4)
+
+
+class RelationEvidenceArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    relation_id: str = Field(pattern=r"^(hc|ct):[0-9a-f]{64}$")
+    after: str = Field(default="", pattern=r"^((record|aggregate|pdf-record):[0-9a-f]{64})?$")
+    limit: int = Field(default=6, ge=1, le=20)
+
+
+class SourceRecordArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    record_id: str = Field(pattern=r"^(record|aggregate|pdf-record):[0-9a-f]{64}$")
+
+
+def _bounded_source(row):
+    record = row["record"]
+    return {
+        "relation_id": row["assertion"]["relation_id"],
+        "predicate": row["assertion"]["predicate"],
+        "subject_id": row["subject_id"], "object_id": row["object_id"],
+        "record": {key: record[key] for key in (
+            "id", "source", "record_kind", "source_sha256", "csv_record", "end_line",
+            "source_locator", "import_status", "source_record_count", "source_release_id",
+        ) if key in record},
+        "source_version": row["source_release"].get("version"),
+        "scientific_review_status": row["assertion"].get("scientific_review_status"),
+    }
+
+
+def _relation_evidence(args):
+    result = evidence.relation(args.relation_id, after=args.after, limit=args.limit, context=service.context())
+    return {**result, "items": [_bounded_source(row) for row in result["items"]], "citations": []}
+
+
+def _source_record(args):
+    pinned = service.context()
+    result = evidence.record(args.record_id, pinned.evidence_release_id)
+    if result is None or result["core_release_id"] != pinned.core_release_id:
+        return {"error": "source_record_not_found", "read_context": pinned.dict(), "citations": []}
+    return {"item": _bounded_source(result), "read_context": pinned.dict(), "citations": []}
+
+
+SOURCE_REGISTRY = {
+    "get_relation_evidence": (RelationEvidenceArgs, "Read bounded provenance for a published relation.", _relation_evidence),
+    "verify_source_record": (SourceRecordArgs, "Read a source record in the pinned published evidence version.", _source_record),
+}
 
 
 REGISTRY = {
@@ -210,24 +277,36 @@ REGISTRY = {
 }
 
 
-def registry(*, reviewed_text=None):
+def registry(*, reviewed_text=None, source_records=False):
     if service.backend() == "sqlite-baseline":
         return BASELINE_REGISTRY
+    available = {**REGISTRY, **SOURCE_REGISTRY} if source_records else REGISTRY
     if reviewed_text is None:
-        return REGISTRY
-    return {**REGISTRY, REVIEWED_TEXT_TOOL: (
+        return available
+    return {**available, REVIEWED_TEXT_TOOL: (
         ReviewedTextArgs, "在本次固定发布版中查找原始用户问题的已审核文本；可限定已确认的实体 ID 和来源类型。"
         "有调用方提供的向量时执行混合检索，否则使用词法检索。", reviewed_text)}
 
 
-def schemas(*, reviewed_text=None) -> list[dict]:
+def schemas(*, reviewed_text=None, source_records=False) -> list[dict]:
     return [{"type": "function", "function": {"name": name, "description": description,
-             "parameters": model.model_json_schema()}} for name, (model, description, _) in registry(reviewed_text=reviewed_text).items()]
+             "parameters": model.model_json_schema()}}
+            for name, (model, description, _) in registry(reviewed_text=reviewed_text, source_records=source_records).items()]
 
 
-def execute(name: str, arguments: dict, *, reviewed_text=None) -> dict:
-    available = registry(reviewed_text=reviewed_text)
+def execute(name: str, arguments: dict, *, reviewed_text=None, source_records=False) -> dict:
+    available = registry(reviewed_text=reviewed_text, source_records=source_records)
     if name not in available:
         raise ValueError("工具未列入白名单")
     model, _, handler = available[name]
-    return handler(model.model_validate(arguments))
+    with observability.span("tool.execute", "tool", tool=name) as note:
+        args = model.model_validate(arguments)
+        if name in SOURCE_REGISTRY and service.context() is None:
+            with service.request_scope():
+                result = handler(args)
+        else:
+            result = handler(args)
+        if (observer := _observer.get()) is not None:
+            observer(name, args, result)
+        note(citation_count=len(result.get("citations", [])), status="error" if "error" in result else "ok")
+        return result

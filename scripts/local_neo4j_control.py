@@ -54,7 +54,7 @@ if __name__ == "__main__":
         chosen=args.control_dir.resolve()
         if not chosen.is_relative_to(allowed.resolve()):raise ValueError('Control directory must stay within project runtime')
         chosen.mkdir(parents=True,exist_ok=True)
-        CONTROL=chosen/'console-process.json' 
+        CONTROL=chosen/'console-process.json'
     lib = kernel()
     if args.action == "start":
         server = args.server_home.resolve() if args.server_home else CONTROL.parent / "neo4j-community-5.26.34"

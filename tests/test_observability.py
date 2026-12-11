@@ -34,7 +34,11 @@ def test_otlp_export_uses_correlated_metadata_and_does_not_capture_content(monke
             self.end_headers()
             done.set()
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Receiver) as server:
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Receiver)
+    except PermissionError:
+        pytest.skip("test environment prohibits listening on a loopback port")
+    with server:
         listener = threading.Thread(target=server.serve_forever, daemon=True)
         listener.start()
         monkeypatch.setenv("ETHNOMED_TELEMETRY_ENABLED", "1")

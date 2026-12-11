@@ -69,7 +69,8 @@ class CorpusReview(BaseModel):
 
 _DOCUMENT_FIELDS = ("id", "doc_kind", "title", "source_name", "source_sha256", "locator",
                     "book_name", "drug_key", "ethnic_system", "source_url", "external_id", "doi",
-                    "journal", "pub_year", "mesh_terms", "copyright_notice", "license")
+                    "journal", "pub_year", "mesh_terms", "copyright_notice", "license", "collected_at",
+                    "collection_query", "abstract_sha256", "parser_revision", "retraction_status")
 _CHUNK_FIELDS = ("id", "document_id", "section_type", "text", "locator", "safety_class",
                  "source_name", "source_sha256", "content_hash", "chunker_version", "heading_path")
 
@@ -90,6 +91,9 @@ def prepare_release(folder: Path, review: CorpusReview) -> dict:
     if chunks.keys() != approvals.keys():
         raise ValueError("every approved chunk must exist in the research partition")
     docs = select_bundle_rows(folder, manifest, "documents", {row["document_id"] for row in chunks.values()})
+    if any(doc.get("retraction_status") in {"retracted", "retraction_notice", "expression_of_concern"}
+           for doc in docs.values()):
+        raise ValueError("review includes a publication flagged by PubMed for retraction or concern")
     locations = {key: _projection(row, _DOCUMENT_FIELDS) for key, row in sorted(docs.items())}
     content, mentions, decisions = [], [], []
     for key, row in sorted(chunks.items()):

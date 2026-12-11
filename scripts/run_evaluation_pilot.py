@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import graph, hybrid_retrieval, tools
 from app.config import ROOT
 from app.corpus import sha256
-from app.interactive_agent import InteractiveResearchAgent, langgraph_available, reviewed_text_enabled
+from app.interactive_agent import InteractiveResearchAgent, online_enabled, reviewed_text_enabled
 from app.read_context import InvalidContext
 from scripts.check_holdout import (BoundaryAnswer, Development, EntityAnswer, Gold, Holdout, PublishedContext,
                                    Question, RetrievalAnswer, StrictManifest, StructureAnswer, Token, _load,
@@ -233,7 +233,7 @@ def main(argv=None):
         parser.error("real calls require a research release and explicit external-sharing approval")
     try:
         agent = InteractiveResearchAgent()
-        if args.live and not (agent.adapter.configured and langgraph_available() and reviewed_text_enabled()):
+        if args.live and not (agent.adapter.configured and online_enabled() and reviewed_text_enabled()):
             raise ValueError("real model or reviewed text sharing is not configured")
         plan, digest = _load(args.plan, Holdout if args.holdout else Pilot)
         development_hash = None

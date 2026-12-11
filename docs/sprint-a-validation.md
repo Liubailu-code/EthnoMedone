@@ -23,10 +23,18 @@ python -m pytest -q -s tests/test_text_release.py tests/test_text_indexes.py tes
 ## 下一步验收
 
 1. `scripts/dev_stack.ps1 -Action Up -Full` 实际返回缺少 Docker CLI。恢复 Docker Desktop 和 Compose v2 后，重跑 PostgreSQL 16、Langfuse 联合健康检查和实跑验收。
-2. 在本地配置有效的 `NCBI_EMAIL` 后执行下方固定查询。ESearch 选择 2,500 篇作为初始目标；实际有摘要和可审核的数量以采集清单为准，不足 2,000 篇要补采。目标实体来自已发布核心图中按关联成分数量排名靠前、具可辨识种名的药材（包括 `H0000996`、`H0002895`、`H0001003`、`H0002894`、`H0004346`、`H0004285`）。该排名仅是采样依据。不要把 PubMed 可见性当作再分发许可，参见 [NCBI E-utilities 使用规则](https://www.ncbi.nlm.nih.gov/books/NBK25497/#chapter2.Usage_Guidelines_and_Requiremen)。
+2. 在本地配置有效的 `NCBI_EMAIL` 后执行下方固定查询。ESearch 首轮选择 300 篇，目标为 200–500 篇可审核摘要。许可、实体链接和人工抽查通过后再扩大到 2,000–5,000 篇。目标实体来自已发布核心图中按关联成分数量排名靠前、具可辨识种名的药材（包括 `H0000996`、`H0002895`、`H0001003`、`H0002894`、`H0004346`、`H0004285`）。该排名仅是采样依据。不要把 PubMed 可见性当作再分发许可，参见 [NCBI E-utilities 使用规则](https://www.ncbi.nlm.nih.gov/books/NBK25497/#chapter2.Usage_Guidelines_and_Requiremen)。
 3. 把选定来源作为一个新本地输入目录重新切片，并基于该**新包**生成候选、人工复核内容安全性、使用依据和实体归属。只有明确通过的切片才可写入该包的 `review.json`。最终正式发布前，用真实候选规模重新测量堆、索引和 `PROFILE`；外部 Embedding 仅处理明确准许外发的审核内容，且按模型修订与 `content_hash` 缓存。真实消融和发布报告仍是独立验收项。
 
 ```powershell
 $query = '("Citrus sinensis"[Title/Abstract] OR "Panax japonicus"[Title/Abstract] OR "Citrus reticulata"[Title/Abstract] OR "Panax ginseng"[Title/Abstract] OR "Zingiber officinale"[Title/Abstract] OR "Vitis vinifera"[Title/Abstract]) AND (phytochem*[Title/Abstract] OR flavonoid*[Title/Abstract] OR constituent*[Title/Abstract] OR metabolom*[Title/Abstract]) AND hasabstract[text] AND ("1900/01/01"[Date - Publication] : "2026/12/07"[Date - Publication])'
-python scripts/fetch_publications.py $query --retmax 2500 --output data/ingest-staging/sprint-a-pubmed-20261207.json
+python scripts/fetch_publications.py $query --retmax 300 --output data/ingest-staging/sprint-a-pubmed-20261207.json
 ```
+
+## 2026-12-11 PubMed 试点
+
+本轮查询在 PubMed 匹配 2,587 条记录，按相关性取前 300 条。300 条均有摘要。按固定 PMID 重读 EFetch XML，每条保留摘要哈希、采集时间、解析版本和撤回状态。源记录中 300 条均未标注撤回或关注声明。PubMed 的版权声明和公开可见性用于查证，发布依据须逐条复核。[NCBI 数据使用要求](https://www.ncbi.nlm.nih.gov/books/NBK25497/#chapter2.Usage_Guidelines_and_Requiremen)
+
+本地暂存包有 371 条研究切片，另有 34 条切片由关键词规则划为受限。只读图谱候选为 284 条研究切片匹配了实体，其中 97 条至少有一个歧义别名。剩余 87 条无候选。候选固定核心、证据与身份解析发布版本。
+
+暂存材料位于 `data/ingest-staging/`。`pubmed-pilot-audit-20261211-v2.json` 保存摘要、语料与候选清单哈希，并提供 30 个抽查定位，覆盖有候选、歧义和无候选三组。复核人员可按 PMID 核对使用依据、候选实体与安全分区后填写正式审核清单。当前试点处于待人工审核状态。

@@ -41,7 +41,8 @@ def answer(citation_id):
 
 @pytest.fixture
 def enabled_graph(monkeypatch):
-    pytest.importorskip("langgraph.graph")
+    pytest.importorskip("pydantic_ai")
+    monkeypatch.setenv("ETHNOMED_RESEARCH_ENGINE", "pydanticai")
     pinned = ReadContext(CORE, "evidence", "identity")
 
     @contextmanager
@@ -160,7 +161,7 @@ def test_instruction_like_excerpt_is_not_sent_or_citable(enabled_graph, monkeypa
     provider = ScriptedChat(call(), answer(blocked["id"]))
     result = interactive_agent.InteractiveResearchAgent(adapter=provider).run(QUESTION, mode="llm")
     assert result["status"] == "refused" and not result["citations"]
-    data = json.loads(provider.calls[-1][0][-1]["content"])
+    data = json.loads(next(message["content"] for message in reversed(provider.calls[-1][0]) if message["role"] == "tool"))
     assert data["citations"] == [safe] and data["coverage_warnings"] == ["excerpt_blocked"]
 
 
@@ -176,5 +177,5 @@ def test_extractive_mode_does_not_send_partial_excerpts(enabled_graph, monkeypat
     provider = ScriptedChat(call(), answer(complete["id"]))
     result = interactive_agent.InteractiveResearchAgent(adapter=provider).run(QUESTION, mode="llm")
     assert result["status"] == "completed" and result["citations"] == [complete]
-    data = json.loads(provider.calls[-1][0][-1]["content"])
+    data = json.loads(next(message["content"] for message in reversed(provider.calls[-1][0]) if message["role"] == "tool"))
     assert data["citations"] == [complete] and data["coverage_warnings"] == ["complete_excerpt_required"]

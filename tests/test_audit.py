@@ -274,7 +274,8 @@ def test_report_rejection_requires_reason_and_current_checkpoint(gate, tmp_path,
 
 def test_historical_report_can_be_read_but_not_reapproved(tmp_path):
     store = AuditStore(tmp_path / "audit.sqlite")
-    state = {"run_id": "old-report", "status": "waiting_scope_review"}
+    state = {"run_id": "old-report", "status": "waiting_scope_review",
+             "checkpoint_version": 2, "report_engine": "langgraph", "scope_hash": "0" * 64}
     store.create_run(run_id="old-report", operation_key="old", workflow="research_report", state=state)
     workflow = ResearchReportWorkflow(store)
     assert workflow.get("old-report") == state
@@ -290,288 +291,12 @@ def test_report_worker_does_not_fall_back_to_sqlite(monkeypatch, tmp_path):
 
     store = AuditStore(tmp_path / "audit.sqlite")
     monkeypatch.setattr(main.app.state, "report_workflow", ResearchReportWorkflow(store), raising=False)
-    monkeypatch.setenv("ETHNOMED_REPORT_ENGINE", "langgraph")
+    monkeypatch.setenv("ETHNOMED_REPORT_ENGINE", "temporal")
     result = TestClient(main.app, client=("127.0.0.1", 50000)).post("/api/workflows/reports", json={
         "question": "Research evidence", "operation_key": "no-fallback",
     })
     assert result.status_code == 503
     assert store.get_run_by_operation("no-fallback") is None
-
-
-def test_langgraph_worker_recovers_and_respects_human_gates(store_factory, report_tools, monkeypatch):
-    from fastapi.testclient import TestClient
-    from app import main
-    from app.report_worker import open_worker
-
-    store = store_factory()
-    if store.backend != "postgresql":
-        pytest.skip("LangGraph worker requires PostgreSQL")
-    pytest.importorskip("langgraph.checkpoint.postgres")
-    workflow = ResearchReportWorkflow(store)
-    monkeypatch.setattr(main.app.state, "audit_store", store, raising=False)
-    monkeypatch.setattr(main.app.state, "report_workflow", workflow, raising=False)
-    monkeypatch.setenv("ETHNOMED_REPORT_ENGINE", "langgraph")
-    client = TestClient(main.app, client=("127.0.0.1", 50000))
-    workflow.start("Other research", operation_key="deterministic")
-    result = client.post("/api/workflows/reports", json={
-        "question": "Research evidence", "subjects": ["ambiguous"], "operation_key": "worker-test",
-    }).json()
-    run_id = result["run_id"]
-    url = f"/api/workflows/reports/{run_id}"
-    config = {"configurable": {"thread_id": f"research-report:{run_id}"}}
-    assert result["status"] == "planning" and not report_tools["requests"]
-    with open_worker(store_factory()) as worker:
-        assert list(worker.pending()) == [run_id]
-        with store.report_worker_lock(run_id) as acquired:
-            assert acquired and not worker.run(run_id)
-        assert worker.run(run_id)
-        assert not list(worker.pending())
-        state = worker.graph.get_state(config)
-        assert state.values == {"run_id": run_id, "status": "waiting_input"}
-        assert state.tasks[0].interrupts[0].value == {"status": "waiting_input"}
-
-    assert client.post(f"{url}/resume", json={"clarification": ["HA", "HB"]}).json()["status"] == "clarification_pending"
-    assert client.post(f"{url}/resume", json={"clarification": ["HB"]}).status_code == 409
-    with open_worker(store_factory()) as worker:
-        advance = worker.workflow.advance
-
-        def crash_after_commit(*args):
-            state = advance(*args)
-            if state["status"] == "waiting_scope_review":
-                raise RuntimeError("injected loss after ledger commit")
-            return state
-
-        monkeypatch.setattr(worker.workflow, "advance", crash_after_commit)
-        with pytest.raises(RuntimeError, match="injected loss"):
-            worker.run(run_id)
-
-    scope = workflow.get(run_id)
-    assert scope["status"] == "waiting_scope_review" and scope["tool_calls"] == 7
-    assert client.post(f"{url}/scope-approval", json={"reviewer": "scope", "content_hash": scope["scope_hash"]}).status_code == 200
-    cursor = store.replay_events(run_id)[-1]["sequence"]
-    with open_worker(store_factory()) as worker:
-        assert worker.run(run_id)
-        assert not worker.run(run_id)
-        assert worker.graph.get_state(config).tasks[0].interrupts[0].value == {"status": "waiting_final_review"}
-    draft = workflow.get(run_id)
-    assert draft["tool_calls"] == 7 and len(draft["report"]["citation_ids"]) == 2
-    assert client.post(f"{url}/final-approval", json={"reviewer": "final", "content_hash": draft["report_hash"]}).status_code == 200
-    with open_worker(store_factory()) as worker:
-        assert worker.run(run_id) and not worker.graph.get_state(config).next
-    assert workflow.get(run_id)["status"] == "completed"
-    events = store.replay_events(run_id, after=cursor)
-    assert [event["payload"]["status"] for event in events] == ["waiting_final_review", "approved_final", "completed"]
-    replay = client.get(f"/api/workflows/{run_id}/events/stream", headers={"Last-Event-ID": str(cursor)})
-    assert [line for line in replay.text.splitlines() if line.startswith("id: ")] == [
-        f"id: {event['sequence']}" for event in events
-    ]
-    with store._transaction() as db:
-        assert store._execute(db, "SELECT count(*) AS count FROM tool_audit WHERE run_id=?", (run_id,)).fetchone()["count"] == 7
-
-
-def test_llm_report_worker_requires_committed_consent_and_valid_selection(store_factory, report_tools, monkeypatch):
-    import json
-    import httpx
-    from fastapi.testclient import TestClient
-    from app import hybrid_retrieval, main, report_draft, tools
-    from app.corpus import sha256
-    from app.model_adapter import ModelAdapter
-    from app.report_worker import open_worker
-
-    store = store_factory()
-    if store.backend != "postgresql":
-        pytest.skip("LangGraph worker requires PostgreSQL")
-    pytest.importorskip("langgraph.checkpoint.postgres")
-    workflow = ResearchReportWorkflow(store)
-    monkeypatch.setattr(main.app.state, "audit_store", store, raising=False)
-    monkeypatch.setattr(main.app.state, "report_workflow", workflow, raising=False)
-    for key, value in {"ETHNOMED_REPORT_ENGINE": "langgraph", "ETHNOMED_TEXT_RETRIEVAL": "1",
-                       "LLM_BASE_URL": "https://fixture.invalid/v1", "LLM_MODEL": "fixture-draft",
-                       "LLM_API_KEY": "synthetic-draft-secret"}.items():
-        monkeypatch.setenv(key, value)
-    monkeypatch.delenv("ETHNOMED_REPORT_DRAFT_SHARING", raising=False)
-    base = "/api/workflows/reports"
-    body = {"question": "Research evidence", "subjects": ["H0000001"], "draft_mode": "llm", "include_reviewed_text": True}
-    client = TestClient(main.app, client=("127.0.0.1", 50000))
-    assert not client.get(f"{base}/options").json()["llm_draft_enabled"]
-    assert client.post(base, json=body).status_code == 503
-    monkeypatch.setenv("ETHNOMED_REPORT_DRAFT_SHARING", "1")
-    assert client.get(f"{base}/options").json()["llm_draft_enabled"]
-
-    release = "text-" + "a" * 32
-    source = "Original synthetic research evidence."
-    excerpt = {"id": "x:fixture", "text": source, "excerpt_truncated": False, "core_release_id": "core-1",
-               "source_version": release, "content_hash": sha256(source.encode()), "source": "fixture-source"}
-    monkeypatch.setattr(hybrid_retrieval, "pin_text_release", lambda _core: release)
-    retrieved = [excerpt]
-
-    def search(request, *, context):
-        assert request.text_release_id == release and context["core_release_id"] == "core-1"
-        return {"status": "ok", "text_release_id": release, "strategy": "graph-lexical", "coverage_warnings": [],
-                "items": list(retrieved)}
-
-    monkeypatch.setattr(hybrid_retrieval, "search", search)
-    original_execute = tools.execute
-
-    def execute(name, args, *, reviewed_text=None):
-        if name == tools.REVIEWED_TEXT_TOOL:
-            return reviewed_text(tools.ReviewedTextArgs.model_validate(args))
-        return original_execute(name, args)
-
-    monkeypatch.setattr(tools, "execute", execute)
-    sent = []
-    answer = ["E1"]
-
-    def respond(request):
-        sent.append(json.loads(request.content))
-        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {
-            "content": json.dumps({"citation_order": answer})}}]})
-
-    with httpx.Client(transport=httpx.MockTransport(respond)) as provider, open_worker(store) as worker:
-        monkeypatch.setattr(report_draft, "_adapter", lambda config: ModelAdapter(config, client=provider))
-
-        def start(suffix):
-            response = client.post(base, json={**body, "operation_key": "draft-" + suffix})
-            assert response.status_code == 200, response.text
-            run_id = response.json()["run_id"]
-            assert worker.run(run_id)
-            return run_id, f"{base}/{run_id}", workflow.get(run_id)
-
-        run, url, scope = start("ok")
-        assert scope["status"] == "waiting_scope_review" and scope["draft_candidate_ids"] == [excerpt["id"]]
-        assert not sent and not worker.run(run)
-        assert client.post(base, json={**body, "operation_key": "draft-ok", "draft_mode": "deterministic"}).status_code == 409
-        approval = {"reviewer": "scope", "content_hash": scope["scope_hash"]}
-        assert client.post(f"{url}/scope-approval", json=approval).status_code == 200
-        assert client.post(f"{url}/resume", json={}).json()["status"] == "approved_scope"
-        assert not sent
-        with store._transaction(write=True) as db:
-            store._execute(db, "UPDATE approvals SET reviewer=? WHERE run_id=? AND gate=?", ("tampered", run, "scope"))
-        with pytest.raises(WorkflowConflict, match="approval changed"):
-            worker.run(run)
-        assert not sent
-        with store._transaction(write=True) as db:
-            store._execute(db, "UPDATE approvals SET reviewer=? WHERE run_id=? AND gate=?", ("scope", run, "scope"))
-        assert worker.run(run)
-        draft = workflow.get(run)
-        assert draft["status"] == "waiting_final_review"
-        assert draft["report"]["claims"] == [{"text": source, "citation_ids": [excerpt["id"]]}]
-        assert json.loads(sent[0]["messages"][1]["content"]) == {
-            "question": body["question"], "untrusted_source_data": True, "excerpts": [{"ref": "E1", "text": source}],
-        }
-        tampered = {**draft, "report": {**draft["report"], "claims": []}}
-        store.update_run(run, tampered)
-        final = {"reviewer": "final", "content_hash": draft["report_hash"]}
-        assert client.post(f"{url}/final-approval", json=final).status_code == 409
-        store.update_run(run, draft)
-        assert client.post(f"{url}/final-approval", json=final).status_code == 200
-        assert worker.run(run) and workflow.get(run)["status"] == "completed" and len(sent) == 1
-
-        run, url, scope = start("drift")
-        assert client.post(f"{url}/scope-approval", json={**approval, "content_hash": scope["scope_hash"]}).status_code == 200
-        with monkeypatch.context() as changed:
-            changed.setenv("LLM_MODEL", "different-provider-model")
-            assert worker.run(run)
-        assert workflow.get(run)["error"] == "draft_provider_unavailable" and len(sent) == 1
-
-        run, url, scope = start("invalid")
-        answer[:] = ["E99"]
-        assert client.post(f"{url}/scope-approval", json={**approval, "content_hash": scope["scope_hash"]}).status_code == 200
-        assert worker.run(run)
-        rejected = workflow.get(run)
-        assert rejected["status"] == "failed" and rejected["report"] is None
-        assert rejected["error"] == "draft_selection_rejected" and len(sent) == 2
-
-        retrieved.clear()
-        _, _, empty = start("empty")
-        assert empty["status"] == "failed" and empty["error"] == "draft_no_eligible_evidence" and len(sent) == 2
-
-
-def test_worker_cli_recovers_from_process_death_at_three_boundaries(store_factory, monkeypatch, tmp_path):
-    import subprocess
-    import sys
-
-    from app.config import ROOT
-
-    store = store_factory()
-    if store.backend != "postgresql":
-        pytest.skip("LangGraph worker requires PostgreSQL")
-    pytest.importorskip("langgraph.checkpoint.postgres")
-    monkeypatch.setenv("ETHNOMED_BACKEND", "sqlite-baseline")
-    monkeypatch.setenv("ETHNOMED_AUDIT_DATABASE_URL", store.require_postgres())
-    snapshot = tmp_path / "synthetic.sqlite"
-    monkeypatch.setenv("ETHNOMED_DB", str(snapshot))
-
-    def run_script(name, *args):
-        run = subprocess.run([sys.executable, str(ROOT / "scripts" / name), *args], cwd=ROOT,
-                             capture_output=True, timeout=60)
-        assert run.returncode == 0, run.stderr.decode("utf-8", errors="replace")
-
-    @contextmanager
-    def interrupted(boundary):
-        fixture = ROOT / "tests/fixtures/report_worker_fault.py"
-        expected = f"FAULT_READY:{boundary}\n".encode()
-        with subprocess.Popen([sys.executable, str(fixture), run_id, boundary], cwd=ROOT,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
-            def wait_for_marker():
-                for line in process.stdout:
-                    if line.replace(b"\r\n", b"\n") == expected:
-                        return True
-                return False
-
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                try:
-                    assert pool.submit(wait_for_marker).result(timeout=45), f"Worker did not reach {boundary}"
-                    yield
-                    assert process.poll() is None
-                finally:
-                    if process.poll() is None:
-                        process.kill()
-                    process.wait(timeout=10)
-                assert process.returncode != 0
-
-    def tool_count():
-        with store._transaction() as db:
-            return store._execute(db, "SELECT count(*) AS total FROM tool_audit WHERE run_id=?",
-                                  (run_id,)).fetchone()["total"]
-
-    run_script("create_demo.py", "--output", str(snapshot))
-    workflow = ResearchReportWorkflow(store)
-    run_id = workflow.start("Research evidence", subjects=["H0003668", "H0001115"], engine="langgraph")["run_id"]
-    with interrupted("scope_transaction"):
-        assert store.run_status(run_id) == "gathering"
-        assert tool_count() == 0
-    run_script("run_report_worker.py", "--once")
-    scope = workflow.get(run_id)
-    assert scope["status"] == "waiting_scope_review"
-    assert scope["tool_calls"] == tool_count() == 6
-
-    workflow.approve_scope(run_id, reviewer="scope", content_hash=scope["scope_hash"])
-    with interrupted("draft_transaction"):
-        state = workflow.get(run_id)
-        assert state["status"] == "approved_scope" and state["report"] is None
-    run_script("run_report_worker.py", "--once")
-    draft = workflow.get(run_id)
-    assert draft["status"] == "waiting_final_review" and len(draft["report"]["citation_ids"]) == 2
-
-    workflow.approve_final(run_id, reviewer="final", content_hash=draft["report_hash"])
-    with interrupted("completion_committed"):
-        completed = workflow.get(run_id)
-        assert completed["status"] == "completed"
-        assert completed["report_hash"] == draft["report_hash"]
-    run_script("run_report_worker.py", "--once")
-    assert workflow.get(run_id) == completed
-    assert tool_count() == 6
-    events = store.replay_events(run_id)
-    assert [(event["sequence"], event["payload"]["status"]) for event in events] == list(enumerate(
-        ("planning", "gathering", "waiting_scope_review", "approved_scope", "waiting_final_review",
-         "approved_final", "completed"), start=1,
-    ))
-    with store._transaction() as db:
-        approvals = store._execute(db, "SELECT gate, decision, content_hash FROM approvals WHERE run_id=?", (run_id,)).fetchall()
-    assert {row["gate"]: (row["decision"], row["content_hash"]) for row in approvals} == {
-        "scope": ("approved", scope["scope_hash"]), "final": ("approved", draft["report_hash"]),
-    }
 
 
 @pytest.mark.skipif(os.getenv("ETHNOMED_GRAPH_TESTS") != "1", reason="Requires isolated synthetic Neo4j")
@@ -766,45 +491,6 @@ def test_cancel_competes_atomically_with_final_completion(store_factory, report_
     ]
 
 
-def test_worker_stops_after_cancellation_during_tool(store_factory, report_tools, monkeypatch):
-    from app import tools
-    from app.report_worker import open_worker
-
-    store = store_factory()
-    if store.backend != "postgresql":
-        pytest.skip("LangGraph worker requires PostgreSQL")
-    workflow = ResearchReportWorkflow(store)
-    run_id = workflow.start("Research evidence", subjects=["HA"], engine="langgraph")["run_id"]
-    started, finish = Event(), Event()
-    calls = []
-    execute = tools.execute
-
-    def blocked(name, args):
-        calls.append(name)
-        started.set()
-        assert finish.wait(10)
-        return execute(name, args)
-
-    monkeypatch.setattr(tools, "execute", blocked)
-    with open_worker(store) as worker, ThreadPoolExecutor(max_workers=1) as pool:
-        inflight = pool.submit(worker.run, run_id)
-        try:
-            assert started.wait(8)
-            assert workflow.cancel(run_id)["status"] == "cancelled"
-        finally:
-            finish.set()
-        assert inflight.result(timeout=10)
-        assert not worker.run(run_id)
-        assert run_id not in worker.pending()
-    assert calls == ["search_herbs"]
-    state = workflow.get(run_id)
-    assert state["status"] == "cancelled" and not state["evidence"]
-    assert state["tool_calls"] == 0
-    with store._transaction() as db:
-        assert store._execute(db, "SELECT count(*) AS count FROM tool_audit WHERE run_id=?", (run_id,)).fetchone()["count"] == 0
-
-
-
 def test_report_history_and_operator_identity(store_factory, report_tools, monkeypatch):
     from fastapi.testclient import TestClient
     from app.main import app
@@ -869,3 +555,216 @@ def test_postgres_notifies_only_after_event_commit(store_factory):
             assert store.replay_events(run_id)[0]["type"] == "test_event"
         finally:
             listener.close()
+
+
+@pytest.mark.skipif(os.getenv("ETHNOMED_TEMPORAL_TESTS") != "1", reason="requires a local Temporal test server")
+def test_temporal_report_replays_both_gates_and_deduplicates_activities(store_factory, report_tools, monkeypatch):
+    import asyncio
+    from datetime import timedelta
+    from uuid import uuid4
+
+    from fastapi.testclient import TestClient
+    pytest.importorskip("temporalio")
+    from temporalio.testing import WorkflowEnvironment
+    from temporalio.worker import Replayer
+
+    from app import main
+    from app.report_worker import ReportActivities, create_worker
+
+    store = store_factory()
+    if store.backend != "postgresql":
+        pytest.skip("Temporal report requires PostgreSQL")
+    report = ResearchReportWorkflow(store)
+    monkeypatch.setattr(main.app.state, "audit_store", store, raising=False)
+    monkeypatch.setattr(main.app.state, "report_workflow", report, raising=False)
+    monkeypatch.setenv("ETHNOMED_REPORT_ENGINE", "temporal")
+
+    from app.temporal_workflow import TemporalResearchReport
+
+    # Simulate an Activity result lost after the transaction commits.
+    execute = ReportActivities.execute
+    lost = False
+
+    def lose_collection_result(self, stage, args, *rest):
+        nonlocal lost
+        result = execute(self, stage, args, *rest)
+        if stage == "collect_graph_evidence" and not lost:
+            lost = True
+            raise TimeoutError("injected result loss")
+        return result
+
+    tool_entered = Event()
+    finish_tool = Event()
+    from app import tools
+
+    original_execute = tools.execute
+
+    def pause_lookup(name, args, **kwargs):
+        if name == "search_herbs" and args["query"] == "block":
+            tool_entered.set()
+            assert finish_tool.wait(15)
+        return original_execute(name, args, **kwargs)
+
+    monkeypatch.setattr(tools, "execute", pause_lookup)
+    monkeypatch.setattr(ReportActivities, "execute", lose_collection_result)
+    base = "/api/workflows/reports"
+    queue = "audit-test-" + uuid4().hex
+    monkeypatch.setenv("ETHNOMED_TEMPORAL_TASK_QUEUE", queue)
+    monkeypatch.setenv("ETHNOMED_OPERATOR_TOKEN", "review-fixture")
+    monkeypatch.setenv("ETHNOMED_OPERATOR_NAME", "reviewer")
+
+    async def test_workflow():
+        async with await WorkflowEnvironment.start_local(
+            dev_server_existing_path=os.getenv("ETHNOMED_TEMPORAL_TEST_CLI"),
+            download_dest_dir="/tmp",
+        ) as env:
+            monkeypatch.setenv("ETHNOMED_TEMPORAL_ADDRESS", env.client.service_client.config.target_host)
+            http = TestClient(main.app, client=("127.0.0.1", 50000))
+            http.headers["Authorization"] = "Bearer review-fixture"
+
+            async def post(path, body):
+                return await asyncio.to_thread(http.post, path, json=body)
+
+            async def gate(handle, status):
+                async with asyncio.timeout(15):
+                    while True:
+                        position = await handle.query("report_position", rpc_timeout=timedelta(seconds=3))
+                        if position["status"] == status:
+                            return position
+                        await asyncio.sleep(.025)
+
+            create = {"question": "Research evidence", "subjects": ["ambiguous"], "operation_key": "temporal-replay"}
+            async with create_worker(env.client, store, queue):
+                response = await post(base, create)
+                assert response.status_code == 200, response.text
+                state = response.json()
+                run_id, workflow_id = state["run_id"], state["workflow_id"]
+                path = f"{base}/{run_id}"
+                handle = env.client.get_workflow_handle(workflow_id)
+                waiting = await gate(handle, "waiting_input")
+                assert (await post(base, create)).json()["run_id"] == run_id
+                await handle.signal("submit_clarification", {"version": waiting["version"], "subjects": ["HA", "HB"]})
+                scope = await gate(handle, "waiting_scope_review")
+            # A new worker must reconstruct the waiting workflow from history.
+            async with create_worker(env.client, store, queue):
+                approval = {"reviewer": "reviewer", "version": scope["version"], "content_hash": scope["scope_hash"]}
+                assert (await post(path + "/scope-approval", {**approval, "version": scope["version"] - 1})).status_code == 409
+                assert (await post(path + "/scope-approval", {**approval, "reviewer": "wrong"})).status_code == 409
+                assert (await post(path + "/scope-approval", {**approval, "content_hash": "0" * 64})).status_code == 409
+                statuses = sorted(response.status_code for response in await asyncio.gather(
+                    post(path + "/scope-approval", approval), post(path + "/scope-approval", approval),
+                ))
+                assert statuses == [200, 409]
+                draft = await gate(handle, "waiting_final_review")
+                assert (await post(path + "/final-approval", {
+                    "reviewer": "reviewer", "version": draft["version"], "content_hash": draft["report_hash"],
+                })).status_code == 200
+                assert await handle.result(rpc_timeout=timedelta(seconds=10)) == "completed"
+                final = report.get(run_id)
+                assert final["read_context"] == scope["read_context"]
+                assert final["temporal_run_id"] == state["temporal_run_id"]
+                cursor = store.replay_events(run_id)[-3]["sequence"]
+                replay = await asyncio.to_thread(http.get, f"/api/workflows/{run_id}/events/stream",
+                                                 headers={"Last-Event-ID": str(cursor)})
+                assert [line for line in replay.text.splitlines() if line.startswith("id: ")] == [
+                    f"id: {event['sequence']}" for event in store.replay_events(run_id, after=cursor)
+                ]
+
+                other = (await post(base, {**create, "operation_key": "temporal-cancel", "subjects": ["block"]})).json()
+                cancel = env.client.get_workflow_handle(other["workflow_id"])
+                try:
+                    assert await asyncio.to_thread(tool_entered.wait, 8)
+                    assert (await post(f"{base}/{other['run_id']}/cancel", {})).status_code == 200
+                    assert await cancel.result(rpc_timeout=timedelta(seconds=10)) == "cancelled"
+                finally:
+                    finish_tool.set()
+                assert report.get(other["run_id"])["tool_calls"] == 0
+            await Replayer(workflows=[TemporalResearchReport]).replay_workflow(await handle.fetch_history())
+            with store._transaction() as db:
+                audits = store._execute(db, "SELECT COUNT(*) AS count FROM tool_audit WHERE run_id=?", (run_id,)).fetchone()
+                assert lost and audits["count"] == final["tool_calls"] == 7
+            assert sum(event["payload"].get("status") == "waiting_scope_review" for event in store.replay_events(run_id)) == 1
+
+    try:
+        asyncio.run(test_workflow())
+    finally:
+        store.close()
+
+
+@pytest.mark.skipif(os.getenv("ETHNOMED_TEMPORAL_TESTS") != "1", reason="requires a local Temporal test server")
+def test_temporal_recovers_after_worker_process_is_killed(store_factory, monkeypatch, tmp_path):
+    import asyncio
+    import subprocess
+    import sys
+    from datetime import timedelta
+    from pathlib import Path
+
+    pytest.importorskip("temporalio")
+    from temporalio.testing import WorkflowEnvironment
+
+    from app.report_worker import create_worker
+    from app.settings import Settings
+    from app.temporal_reports import start
+
+    store = store_factory()
+    if store.backend != "postgresql":
+        pytest.skip("Temporal report requires PostgreSQL")
+    snapshot = tmp_path / "snapshot.sqlite"
+    demo_script = Path(__file__).resolve().parents[1] / "scripts" / "create_demo.py"
+    subprocess.run([sys.executable, str(demo_script), "--output", str(snapshot)], check=True)
+    monkeypatch.setenv("ETHNOMED_DB", str(snapshot))
+    monkeypatch.setenv("ETHNOMED_BACKEND", "sqlite-baseline")
+    monkeypatch.setenv("ETHNOMED_REPORT_ENGINE", "temporal")
+    monkeypatch.setenv("ETHNOMED_AUDIT_DATABASE_URL", store.require_postgres())
+    report = ResearchReportWorkflow(store)
+    state = report.start("Research evidence", subjects=["H0003668", "H0001115"], engine="temporal")
+
+    async def exercise():
+        async with await WorkflowEnvironment.start_local(
+            dev_server_existing_path=os.getenv("ETHNOMED_TEMPORAL_TEST_CLI"),
+            download_dest_dir="/tmp",
+        ) as env:
+            monkeypatch.setenv("ETHNOMED_TEMPORAL_ADDRESS", env.client.service_client.config.target_host)
+            monkeypatch.setenv("ETHNOMED_TEMPORAL_TASK_QUEUE", state["workflow_id"])
+            settings = Settings.from_env()
+            fixture = Path(__file__).with_name("fixtures") / "temporal_worker_fault.py"
+            process = await asyncio.create_subprocess_exec(
+                sys.executable, str(fixture), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            )
+            try:
+                await start(env.client, settings, state)
+                async with asyncio.timeout(20):
+                    while line := await process.stdout.readline():
+                        if line.strip() == b"COLLECTION_COMMITTED":
+                            break
+                    else:
+                        pytest.fail("Fault worker exited before committing graph evidence")
+                scope = report.get(state["run_id"])
+                assert scope["status"] == "waiting_scope_review" and scope["tool_calls"] == 6
+            finally:
+                if process.returncode is None:
+                    process.kill()
+                await process.wait()
+            handle = env.client.get_workflow_handle(state["workflow_id"])
+            async with create_worker(env.client, store, settings.temporal_task_queue):
+                # Wait for the missing heartbeat to cause the committed Activity to retry.
+                async with asyncio.timeout(45):
+                    while (await handle.query("report_position"))["status"] != "waiting_scope_review":
+                        await asyncio.sleep(.2)
+                await handle.signal("submit_scope_decision", {
+                    "version": scope["version"], "reviewer": "fixture", "content_hash": scope["scope_hash"],
+                    "reason": "fixture rejection",
+                })
+                assert await handle.result(rpc_timeout=timedelta(seconds=10)) == "rejected"
+            with store._transaction() as db:
+                row = store._execute(db, "SELECT COUNT(*) AS count FROM tool_audit WHERE run_id=?",
+                                     (state["run_id"],)).fetchone()
+                assert row["count"] == 6
+            events = store.replay_events(state["run_id"])
+            assert sum(event["payload"].get("status") == "waiting_scope_review" for event in events) == 1
+            assert events[-1]["payload"]["status"] == "rejected"
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        store.close()

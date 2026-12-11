@@ -12,14 +12,14 @@ dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1", "httpx>=0.27,<1", "neo4
 [project.optional-dependencies]
 dev = ["pytest>=8,<10", "ruff>=0.17,<1", "mypy>=2.4,<3", "pip-audit>=2.10,<3"]
 postgres = ["psycopg[binary,pool]>=3.2,<4"]
-research = ["langgraph>=1.2,<2"]
-worker = ["langgraph>=1.2,<2", "langgraph-checkpoint-postgres>=3.2,<4", "psycopg[binary,pool]>=3.2,<4"]
+research = ["pydantic-ai-slim[openai]==2.80.0"]
+temporal = ["temporalio==1.38.0", "psycopg[binary,pool]>=3.2,<4"]
 observability = ["opentelemetry-sdk>=1.25,<2", "opentelemetry-exporter-otlp-proto-http>=1.25,<2"]
 ingest = ["docling-slim[format-pdf]==2.156.0"]
 ingest-layout = ["docling==2.156.0"]
 mcp = ["mcp>=1.26,<2"]
 industrial = [
-    "langgraph>=1.2,<2",
+    "pydantic-ai-slim[openai]==2.80.0",
     "mcp>=1.26,<2",
     "opentelemetry-api>=1.25,<2",
 ]

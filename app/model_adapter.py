@@ -134,8 +134,8 @@ class ModelAdapter:
             self._expire_costs(time.monotonic())
             return self._window_cost
 
-    def _reserve_cost(self, estimate: float, request_cost: float) -> None:
-        if request_cost + estimate > self.config.max_cost_usd:
+    def _reserve_cost(self, estimate: float, request_cost: float, cost_limit: float) -> None:
+        if request_cost + estimate > cost_limit:
             raise BudgetExceeded("model request cost budget exceeded")
         with self._lock:
             self._expire_costs(time.monotonic())
@@ -175,17 +175,29 @@ class ModelAdapter:
             self._failure_count = 0
 
     def _request(
-        self, operation: str, path: str, body: dict[str, Any], *, timeout: float | None = None
+        self,
+        operation: str,
+        path: str,
+        body: dict[str, Any],
+        *,
+        timeout: float | None = None,
+        cost_limit_usd: float | None = None,
     ) -> AdapterResult:
         kind = "embedding" if operation == "embedding" else "generation" if operation == "chat" else "retriever"
         with observability.span("model." + operation, kind, operation=operation) as note:
-            result = self._perform_request(operation, path, body, timeout=timeout)
+            result = self._perform_request(operation, path, body, timeout=timeout, cost_limit_usd=cost_limit_usd)
             estimate = result.cost_usd if self.config.input_cost_per_1k or self.config.output_cost_per_1k else None
             note(status="ok", input_tokens=result.input_tokens, output_tokens=result.output_tokens, cost_usd=estimate)
             return result
 
     def _perform_request(
-        self, operation: str, path: str, body: dict[str, Any], *, timeout: float | None = None
+        self,
+        operation: str,
+        path: str,
+        body: dict[str, Any],
+        *,
+        timeout: float | None = None,
+        cost_limit_usd: float | None = None,
     ) -> AdapterResult:
         if not self.configured:
             raise ModelAdapterError("model adapter is not configured")
@@ -196,12 +208,22 @@ class ModelAdapter:
         if not acquired:
             raise BudgetExceeded("model concurrency budget exceeded")
         try:
-            return self._attempts(operation, path, body, headers, started, deadline)
+            cost_limit = (
+                self.config.max_cost_usd if cost_limit_usd is None else min(cost_limit_usd, self.config.max_cost_usd)
+            )
+            return self._attempts(operation, path, body, headers, started, deadline, cost_limit)
         finally:
             self._semaphore.release()
 
     def _attempts(
-        self, operation: str, path: str, body: dict[str, Any], headers: dict[str, str], started: float, deadline: float
+        self,
+        operation: str,
+        path: str,
+        body: dict[str, Any],
+        headers: dict[str, str],
+        started: float,
+        deadline: float,
+        cost_limit: float,
     ) -> AdapterResult:
         # The encoded input size provides a conservative estimate without a provider-specific tokenizer.
         estimated_inputs = (
@@ -216,7 +238,7 @@ class ModelAdapter:
             remaining = deadline - time.perf_counter()
             if remaining <= 0:
                 raise BudgetExceeded("model request deadline exceeded")
-            self._reserve_cost(estimate, request_cost)
+            self._reserve_cost(estimate, request_cost, cost_limit)
             # Transport failures can occur after the provider started processing a request.
             cost = estimate
             try:
@@ -250,7 +272,7 @@ class ModelAdapter:
             finally:
                 over_window = self._settle_cost(estimate, cost)
                 request_cost += cost
-            if request_cost > self.config.max_cost_usd or over_window:
+            if request_cost > cost_limit or over_window:
                 raise BudgetExceeded("model cost budget exceeded")
             if last_error is None:
                 return AdapterResult(
@@ -259,7 +281,7 @@ class ModelAdapter:
                     elapsed_ms=round((time.perf_counter() - started) * 1000, 2),
                     input_tokens=inputs or 0,
                     output_tokens=outputs or 0,
-                    cost_usd=cost,
+                    cost_usd=request_cost,
                 )
             if attempt < self.config.max_retries:
                 time.sleep(max(0.0, min(2.0, 0.2 * (2**attempt), deadline - time.perf_counter())))
@@ -273,6 +295,7 @@ class ModelAdapter:
         temperature: float = 0.0,
         max_tokens: int | None = None,
         timeout: float | None = None,
+        cost_limit_usd: float | None = None,
     ) -> AdapterResult:
         if not isinstance(messages, list) or not messages:
             raise ModelAdapterError("messages must be a non-empty list")
@@ -286,7 +309,11 @@ class ModelAdapter:
             body["tools"] = tools
             body["tool_choice"] = "auto"
         return self._request(
-            "chat", "/chat/completions", body, timeout=max(0.05, float(timeout)) if timeout is not None else None
+            "chat",
+            "/chat/completions",
+            body,
+            timeout=max(0.05, float(timeout)) if timeout is not None else None,
+            cost_limit_usd=cost_limit_usd,
         )
 
     def embed(self, inputs: str | list[str], *, dimensions: int | None = None) -> AdapterResult:

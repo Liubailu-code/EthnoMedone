@@ -40,6 +40,7 @@ class ReportApprovalRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reviewer: str = Field(min_length=1, max_length=120)
     content_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    version: int | None = Field(default=None, ge=0, strict=True)
 
 
 class ReportRejectionRequest(ReportApprovalRequest):
@@ -50,8 +51,10 @@ class ReportRejectionRequest(ReportApprovalRequest):
 def start_report(report_workflow: ReportDep, body: ResearchWorkflowRequest):
     try:
         engine = Settings.from_env().report_engine
-        if engine not in {"deterministic", "langgraph"}:
+        if engine not in {"deterministic", "temporal"}:
             raise AuditUnavailable("Invalid ETHNOMED_REPORT_ENGINE configuration")
+        if engine == "temporal":
+            return asyncio.run(_start_temporal(report_workflow, body, Settings.from_env()))
         state = report_workflow.start(
             body.question,
             subjects=body.subjects,
@@ -74,6 +77,59 @@ def start_report(report_workflow: ReportDep, body: ResearchWorkflowRequest):
         raise HTTPException(409, str(exc)) from exc
     except WorkflowError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+def _temporal_module():
+    # Keep the offline API importable without the SDK and its native extensions.
+    try:
+        from app import temporal_reports
+    except ImportError as exc:
+        raise AuditUnavailable("Install the 'temporal' extra to run Temporal reports") from exc
+    return temporal_reports
+
+
+async def _start_temporal(report_workflow, body, settings):
+    report_workflow.store.require_postgres()
+    temporal = _temporal_module()
+    client = await temporal.connect(settings)
+    state = await run_in_threadpool(
+        report_workflow.start, body.question, subjects=body.subjects, operation_key=body.operation_key,
+        engine="temporal", include_reviewed_text=body.include_reviewed_text, text_mode=body.text_mode,
+        draft_mode=body.draft_mode,
+    )
+    if report_workflow.report_engine(state) != "temporal" or state["status"] != "created":
+        return await run_in_threadpool(report_status, report_workflow, state["run_id"])
+    report_workflow._active_state(state)
+    temporal_run_id = await temporal.start(client, settings, state)
+    current = await run_in_threadpool(report_status, report_workflow, state["run_id"])
+    return {**current, "temporal_run_id": current.get("temporal_run_id") or temporal_run_id}
+
+
+def _submit_temporal(report, state, command):
+    report._active_state(state)
+    asyncio.run(_temporal_module().submit(Settings.from_env(), state, {**command, "version": state.version}))
+    return report_status(report, state["run_id"])
+
+
+def _review_decision(report, run_id, gate, identity, body, reason=None):
+    state = report.get(run_id)
+    reviewer = identity or body.reviewer.strip()
+    if state and report.report_engine(state) == "temporal":
+        if identity and body.reviewer.strip() != identity:
+            raise WorkflowConflict("Reviewer does not match the authenticated operator")
+        report._active_state(state)
+        hash_key = "scope_hash" if gate == "scope" else "report_hash"
+        if (not reviewer or body.version != state.version or state["status"] != f"waiting_{gate}_review"
+                or body.content_hash != state.get(hash_key) or body.content_hash != report._review_hash(state, gate)):
+            raise WorkflowConflict("Approval checkpoint or hash changed; reload the run")
+        if reason is not None and not reason.strip():
+            raise WorkflowError("invalid rejection reason")
+        return _submit_temporal(report, state, {"kind": gate, "reviewer": reviewer,
+                                                "content_hash": body.content_hash, "reason": reason})
+    if reason is not None:
+        return report.reject(run_id, gate=gate, reviewer=reviewer, content_hash=body.content_hash, reason=reason)
+    method = report.approve_scope if gate == "scope" else report.approve_final
+    return method(run_id, reviewer=reviewer, content_hash=body.content_hash)
 
 
 @router.get("/api/workflows/reports/options")
@@ -103,12 +159,20 @@ def report_status(report_workflow: ReportDep, run_id: str):
     state = report_workflow.get(run_id)
     if state is None:
         raise HTTPException(404, "未找到报告工作流")
-    return state
+    return {key: value for key, value in state.items() if key != "draft_payload"}
 
 
 @router.post("/api/workflows/reports/{run_id}/resume", dependencies=[Depends(operator)])
 def resume_report(report_workflow: ReportDep, run_id: str, body: WorkflowResumeRequest):
     try:
+        state = report_workflow.get(run_id)
+        if state and report_workflow.report_engine(state) == "temporal":
+            if not body.clarification:
+                return report_status(report_workflow, run_id)
+            subjects = report_workflow._subjects(body.clarification)
+            if state["status"] != "waiting_input" or not subjects:
+                raise WorkflowConflict("Report is not accepting clarification")
+            return _submit_temporal(report_workflow, state, {"kind": "clarify", "subjects": subjects})
         return report_workflow.request_resume(run_id, clarification=body.clarification or None)
     except (graph.GraphUnavailable, hybrid_retrieval.RetrievalUnavailable, report_draft.DraftUnavailable) as exc:
         raise HTTPException(503, str(exc)) from exc
@@ -122,6 +186,9 @@ def resume_report(report_workflow: ReportDep, run_id: str, body: WorkflowResumeR
 def retry_report_draft(report_workflow: ReportDep, run_id: str):
     """Requeue a transient draft-provider failure under the existing scope approval."""
     try:
+        state = report_workflow.get(run_id)
+        if state and report_workflow.report_engine(state) == "temporal":
+            raise WorkflowConflict("Temporal owns Activity retries. Start a new report after terminal failure.")
         return report_workflow.retry_draft(run_id)
     except WorkflowConflict as exc:
         raise HTTPException(409, str(exc)) from exc
@@ -132,6 +199,13 @@ def retry_report_draft(report_workflow: ReportDep, run_id: str):
 @router.post("/api/workflows/reports/{run_id}/cancel", dependencies=[Depends(operator)])
 def cancel_report(report_workflow: ReportDep, run_id: str):
     try:
+        state = report_workflow.get(run_id)
+        if state and report_workflow.report_engine(state) == "temporal":
+            if state["status"] == "cancelled":
+                return state
+            if state["status"] in report_workflow.terminal:
+                raise WorkflowConflict("Report cannot be cancelled in its current state")
+            return _submit_temporal(report_workflow, state, {"kind": "cancel"})
         state = report_workflow.cancel(run_id)
     except WorkflowConflict as exc:
         raise HTTPException(409, str(exc)) from exc
@@ -193,7 +267,7 @@ def export_report(report_workflow: ReportDep, run_id: str, format: Literal["json
 @router.post("/api/workflows/reports/{run_id}/scope-approval")
 def approve_report_scope(report_workflow: ReportDep, reviewer: OperatorDep, run_id: str, body: ReportApprovalRequest):
     try:
-        return report_workflow.approve_scope(run_id, reviewer=reviewer or body.reviewer, content_hash=body.content_hash)
+        return _review_decision(report_workflow, run_id, "scope", reviewer, body)
     except WorkflowConflict as exc:
         raise HTTPException(409, str(exc)) from exc
     except WorkflowError as exc:
@@ -203,7 +277,7 @@ def approve_report_scope(report_workflow: ReportDep, reviewer: OperatorDep, run_
 @router.post("/api/workflows/reports/{run_id}/final-approval")
 def approve_report_final(report_workflow: ReportDep, reviewer: OperatorDep, run_id: str, body: ReportApprovalRequest):
     try:
-        return report_workflow.approve_final(run_id, reviewer=reviewer or body.reviewer, content_hash=body.content_hash)
+        return _review_decision(report_workflow, run_id, "final", reviewer, body)
     except WorkflowConflict as exc:
         raise HTTPException(409, str(exc)) from exc
     except WorkflowError as exc:
@@ -219,9 +293,7 @@ def reject_report(
     body: ReportRejectionRequest,
 ):
     try:
-        return report_workflow.reject(
-            run_id, gate=gate, reviewer=reviewer or body.reviewer, content_hash=body.content_hash, reason=body.reason
-        )
+        return _review_decision(report_workflow, run_id, gate, reviewer, body, reason=body.reason)
     except WorkflowConflict as exc:
         raise HTTPException(409, str(exc)) from exc
     except WorkflowError as exc:

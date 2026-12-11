@@ -84,9 +84,39 @@ def test_pubmed_checkpoints_retries_and_builds_corpus(monkeypatch, tmp_path):
     assert doc["source_url"] == "https://pubmed.ncbi.nlm.nih.gov/101/"
     assert doc["doi"] == "10.0000/demo" and doc["pub_year"] == 2020 and doc["mesh_terms"] == ["Plants"]
     assert doc["copyright_notice"] == "Fixture copyright notice."
+    assert doc["parser_revision"] == publications.PARSER_REVISION
+    assert doc["collected_at"] and doc["collection_query"] == "Fixture[Title]"
+    assert doc["abstract_sha256"] == json.loads(output.read_bytes())["records"][0]["abstract_sha256"]
     chunk = json.loads((result / "chunks.jsonl").read_bytes())
     assert chunk["text"] == "Placeholder research text."
     assert chunk["locator"] == "/records/0/abstract_sections/0/text"
+
+
+def test_retracted_pubmed_abstract_cannot_enter_a_text_release(tmp_path):
+    from app.text_release import CorpusReview, prepare_release
+
+    response = _xml(_article("101", """<Abstract><AbstractText>Research fixture.</AbstractText></Abstract>
+        <PublicationTypeList><PublicationType>Retracted Publication</PublicationType></PublicationTypeList>"""))
+
+    def handler(request):
+        if request.url.path.endswith("esearch.fcgi"):
+            return httpx.Response(200, json={"esearchresult": {"count": "1", "idlist": ["101"]}})
+        return response
+
+    output = tmp_path / "pubmed.json"
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        collect(PubMed(client, "test@example.invalid", sleep=lambda _: None), "Fixture", 1, output)
+    assert json.loads(output.read_bytes())["records"][0]["retraction_status"] == "retracted"
+    folder = tmp_path / "bundle"
+    manifest = build_bundle(output, folder)
+    chunk = json.loads((folder / "chunks.jsonl").read_bytes())
+    review = CorpusReview(bundle_id=manifest["bundle_id"], core_release_id="core-" + "1" * 24,
+                          reviewer="fixture", approved_chunks=[{
+                              "chunk_id": chunk["id"], "content_hash": chunk["content_hash"],
+                              "use_basis": "fixture", "entity_ids": ["H0000001"],
+                          }])
+    with pytest.raises(ValueError, match="flagged by PubMed"):
+        prepare_release(folder, review)
 
 
 @pytest.mark.parametrize("returned", [(), ("201", "201"), ("301",)])

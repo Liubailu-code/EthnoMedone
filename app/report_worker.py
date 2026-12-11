@@ -1,121 +1,175 @@
-"""LangGraph report orchestration. The audit ledger owns all report content and decisions."""
+"""Temporal report Activities. All business I/O runs in Activities."""
 
-from collections.abc import Iterator
-from contextlib import contextmanager
-import time
-from typing import NotRequired, TypedDict
+import asyncio
+from contextlib import nullcontext
+from datetime import timedelta
+
+from temporalio import activity
+from temporalio.exceptions import ApplicationError
+from temporalio.worker import Worker
 
 from app import observability
-from app.audit import AuditStore, AuditUnavailable
-from app.settings import bounded_int
-from app.workflows import ResearchReportWorkflow, WorkflowConflict
+from app.audit import AuditStore, report_position
+from app.report_workflow import ResearchReportWorkflow
+from app.temporal_workflow import TemporalResearchReport
+from app.workflow_common import WorkflowConflict, WorkflowError
 
 
-class ReportPosition(TypedDict):
-    run_id: str
-    status: str
-    next_retry_at: NotRequired[float]
-
-
-class ReportWorker:
-    def __init__(self, store: AuditStore, checkpointer):
-        from langgraph.graph import END, START, StateGraph
-        from langgraph.types import interrupt
-
+class ReportActivities:
+    def __init__(self, store: AuditStore):
         self.store = store
-        self.workflow = ResearchReportWorkflow(store, engine="langgraph")
 
-        def advance(position: ReportPosition):
-            run_id = position["run_id"]
-            current = self.workflow.get(run_id)
-            if current and current["status"] in self.workflow.runnable:
-                try:
-                    current = self.workflow.advance(run_id)
-                except WorkflowConflict:
-                    current = self.workflow.get(run_id)
-                    if not current or current["status"] != "cancelled":
-                        raise
-            result = {"status": current["status"] if current else "missing"}
-            next_retry_at = getattr(current, "next_retry_at", None) if current else None
-            if next_retry_at is not None:
-                result["next_retry_at"] = next_retry_at
-            return result
+    @property
+    def handlers(self):
+        return [
+            self.initialize_report,
+            self.resolve_entities,
+            self.collect_graph_evidence,
+            self.retrieve_reviewed_text,
+            self.draft_report,
+            self.validate_draft,
+            self.finalize_report,
+            self.apply_report_decision,
+            self.append_audit_event,
+        ]
 
-        def route(position: ReportPosition):
-            if position["status"] in self.workflow.runnable:
-                if position.get("next_retry_at") and position["next_retry_at"] > time.time():
-                    return "await_human"
-                return "advance"
-            if position["status"] in self.workflow.waiting:
-                return "await_human"
-            return END
+    async def _run(self, args):
+        info = activity.info()
+        job = asyncio.create_task(
+            asyncio.to_thread(
+                self.execute,
+                info.activity_type,
+                args,
+                info.workflow_id,
+                info.workflow_run_id,
+                info.attempt,
+            )
+        )
+        try:
+            while not job.done():
+                activity.heartbeat()
+                await asyncio.wait({job}, timeout=5)
+            return await job
+        except asyncio.CancelledError:
+            job.cancel()
+            raise
+        except Exception as exc:
+            raise ApplicationError(
+                type(exc).__name__, type=type(exc).__name__, non_retryable=isinstance(exc, WorkflowError)
+            ) from None
 
-        def await_human(position: ReportPosition):
-            # A resume command is only a wake-up; the audited decision is read by advance.
-            interrupt({"status": position["status"]})
-            return {}
+    def execute(self, stage, args, workflow_id, temporal_run_id, attempt=1):
+        run_id, key = args["run_id"], args["operation_key"]
+        payload = args.get("payload") or {}
+        terminal_write = stage == "append_audit_event"
+        report = ResearchReportWorkflow(self.store, engine="temporal", activity_operation=key)
+        with observability.span("report.activity", "chain", run_id=run_id, engine="temporal", phase=stage) as note:
+            scope = nullcontext(True) if terminal_write else self.store.report_worker_lock(run_id)
+            with scope as acquired:
+                if not acquired:
+                    raise RuntimeError("Report activity already in progress")
+                committed = self.store.report_operation(run_id, key)
+                if committed is not None:
+                    note(status="duplicate")
+                    return committed
+                state = report.get(run_id)
+                if not state or state.get("workflow_id") != workflow_id:
+                    raise WorkflowError("Unknown report")
+                report._active_state(state)
+                if state.get("temporal_run_id") not in {None, temporal_run_id}:
+                    raise WorkflowConflict("Temporal run changed")
+                if state["status"] in report.terminal or (not terminal_write and state.version != args["version"]):
+                    return report_position(state, state.version)
+                if attempt > 1:
+                    self.store.append_event(
+                        run_id,
+                        "activity_retry",
+                        {
+                            "stage": stage,
+                            "attempt": attempt,
+                            "operation_key": key,
+                            "version": state.version,
+                            "workflow_id": workflow_id,
+                            "temporal_run_id": temporal_run_id,
+                            "read_context": state["read_context"],
+                        },
+                    )
+                if stage == "initialize_report":
+                    report._save(state, {**state, "temporal_run_id": temporal_run_id}, "planning")
+                elif terminal_write:
+                    after = {**state, "temporal_run_id": temporal_run_id}
+                    if payload.get("kind") == "fail":
+                        after["error"] = "activity_failed"
+                    try:
+                        report._save(state, after, "failed" if payload.get("kind") == "fail" else "cancelled")
+                    except WorkflowConflict:
+                        latest = report.get(run_id)
+                        if latest and latest["status"] in report.terminal:
+                            return report_position(latest, latest.version)
+                        raise RuntimeError("Report checkpoint advanced during terminal transition") from None
+                elif stage == "apply_report_decision":
+                    if payload["kind"] == "clarify":
+                        report.request_resume(run_id, clarification=payload["subjects"])
+                    else:
+                        report._decide(
+                            run_id,
+                            payload["kind"],
+                            reviewer=payload["reviewer"],
+                            content_hash=payload["content_hash"],
+                            reason=payload.get("reason"),
+                        )
+                else:
+                    report._advance(run_id)
+                committed = self.store.report_operation(run_id, key)
+                if committed is None:
+                    raise RuntimeError("Activity did not commit a report transition")
+                note(status=committed["status"])
+                return committed
 
-        graph = StateGraph(ReportPosition)
-        graph.add_node("advance", advance)
-        graph.add_node("await_human", await_human)
-        graph.add_edge(START, "advance")
-        graph.add_conditional_edges("advance", route, ["advance", "await_human", END])
-        graph.add_edge("await_human", "advance")
-        self.graph = graph.compile(checkpointer=checkpointer)
+    @activity.defn
+    async def initialize_report(self, args: dict) -> dict:
+        return await self._run(args)
 
-    def run(self, run_id: str) -> bool:
-        with observability.span("report.worker", "chain", run_id=run_id, engine="langgraph") as note:
-            ran = self._run(run_id)
-            note(status="processed" if ran else "skipped")
-            return ran
+    @activity.defn
+    async def resolve_entities(self, args: dict) -> dict:
+        return await self._run(args)
 
-    def _run(self, run_id: str) -> bool:
-        from langgraph.types import Command
+    @activity.defn
+    async def collect_graph_evidence(self, args: dict) -> dict:
+        return await self._run(args)
 
-        with self.store.report_worker_lock(run_id) as acquired:
-            if not acquired:
-                return False
-            current = self.workflow.get(run_id)
-            if (not current or self.workflow.report_engine(current) != "langgraph"
-                    or current["status"] not in self.workflow.runnable):
-                return False
-            config = {"configurable": {"thread_id": f"research-report:{run_id}"}, "recursion_limit": 32}
-            snapshot = self.graph.get_state(config)
-            if any(task.interrupts for task in snapshot.tasks):
-                resume = Command(resume=True)
-            elif snapshot.next:
-                resume = None
-            else:
-                resume = {"run_id": run_id, "status": current["status"]}
-                next_retry_at = getattr(current, "next_retry_at", None)
-                if next_retry_at is not None:
-                    resume["next_retry_at"] = next_retry_at
-            self.graph.invoke(resume, config, durability="sync")
-            return True
+    @activity.defn
+    async def retrieve_reviewed_text(self, args: dict) -> dict:
+        return await self._run(args)
 
-    def pending(self) -> Iterator[str]:
-        after = ""
-        while batch := self.store.runnable_reports(after=after):
-            yield from batch
-            after = batch[-1]
+    @activity.defn
+    async def draft_report(self, args: dict) -> dict:
+        return await self._run(args)
+
+    @activity.defn
+    async def validate_draft(self, args: dict) -> dict:
+        return await self._run(args)
+
+    @activity.defn
+    async def finalize_report(self, args: dict) -> dict:
+        return await self._run(args)
+
+    @activity.defn
+    async def apply_report_decision(self, args: dict) -> dict:
+        return await self._run(args)
+
+    @activity.defn
+    async def append_audit_event(self, args: dict) -> dict:
+        return await self._run(args)
 
 
-@contextmanager
-def open_worker(store: AuditStore) -> Iterator[ReportWorker]:
-    try:
-        from psycopg.rows import dict_row
-        from psycopg_pool import ConnectionPool
-        from langgraph.checkpoint.postgres import PostgresSaver
-    except ImportError:
-        raise AuditUnavailable("Install the 'worker' extra to run LangGraph reports") from None
-
-    pool_size = bounded_int("ETHNOMED_REPORT_WORKER_POOL", 8, 2, 32)
-    with ConnectionPool(store.require_postgres(), min_size=1, max_size=pool_size, timeout=5, open=False,
-                        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row}) as pool:
-        saver = PostgresSaver(pool)
-        # Schema setup is a short transaction. Worker execution uses the
-        # session-level per-run lock below and never holds a lock across RPCs.
-        with store._transaction(write=True) as db:
-            db.execute("SELECT pg_advisory_xact_lock(482906321722)")
-            saver.setup()
-        yield ReportWorker(store, saver)
+def create_worker(client, store, queue, *, concurrency=4):
+    store.require_postgres()
+    return Worker(
+        client,
+        task_queue=queue,
+        activities=ReportActivities(store).handlers,
+        workflows=[TemporalResearchReport],
+        max_concurrent_activities=concurrency + 1,
+        graceful_shutdown_timeout=timedelta(seconds=15),
+    )

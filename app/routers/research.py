@@ -9,7 +9,7 @@ from app import agent, hybrid_retrieval, interactive_agent, query_embeddings, re
 from app.access import research_capacity
 from app.dependencies import AuditDep, read_versions
 from app.read_context import InvalidContext
-from app.guards import inspect_input
+from app.guards import inspect_input, inspect_online_input
 
 router = APIRouter()
 
@@ -101,7 +101,9 @@ def research(request: Request, body: ResearchRequest, audit_store: AuditDep, ctx
     # The browser sends the bounded research question only. When reviewed text
     # and the external encoder are enabled, encode that question at the server
     # boundary so callers cannot inject source text into the embedding service.
-    if query_embedding is None and body.mode != "offline" and interactive_agent.reviewed_text_enabled():
+    if (query_embedding is None and body.mode != "offline" and interactive_agent.online_enabled()
+            and runner.adapter.configured and interactive_agent.reviewed_text_enabled()
+            and inspect_online_input(body.question).allowed):
         try:
             query_embedding = query_embeddings.configured_encoder().encode(body.question.strip())
         except hybrid_retrieval.RetrievalUnavailable:

@@ -159,10 +159,18 @@ def _pubmed_documents(payload, source, source_hash):
             raise ValueError("invalid PubMed article text")
         if not sections:
             continue
+        abstract_hash = sha256(encode(sections))
+        if record.get("abstract_sha256", abstract_hash) != abstract_hash:
+            raise ValueError("PubMed abstract checksum mismatch")
         pointer = ("records", index)
+        request = payload.get("request") or {}
         doc = _document("pubmed_abstract", source, source_hash, _pointer(pointer), title,
                         external_id=pmid, source_url=f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/",
-                        license="unverified", **{key: record.get(key) for key in
+                        license="unverified", collected_at=record.get("collected_at", payload.get("search_at")),
+                        collection_query=request.get("query"), abstract_sha256=abstract_hash,
+                        parser_revision=record.get("parser_revision", "pubmed-efetch-v1"),
+                        retraction_status=record.get("retraction_status", "unknown"),
+                        **{key: record.get(key) for key in
                         ("doi", "journal", "pub_year", "mesh_terms", "copyright_notice")})
         chunks = []
         for section_index, section in enumerate(sections):

@@ -40,22 +40,36 @@ def provider_values(prefix: str) -> dict[str, str]:
 @dataclass(frozen=True)
 class Settings:
     backend: str
+    research_engine: str
     report_engine: str
     neo4j_uri: str
+    temporal_address: str
+    temporal_namespace: str
+    temporal_task_queue: str
 
     @classmethod
     def from_env(cls) -> "Settings":
         return cls(
             backend=env_text("ETHNOMED_BACKEND", "neo4j"),
+            research_engine=env_text("ETHNOMED_RESEARCH_ENGINE", "offline"),
             report_engine=env_text("ETHNOMED_REPORT_ENGINE", "deterministic"),
+            temporal_address=env_text("ETHNOMED_TEMPORAL_ADDRESS", "127.0.0.1:7233").strip(),
+            temporal_namespace=env_text("ETHNOMED_TEMPORAL_NAMESPACE", "default").strip(),
+            temporal_task_queue=env_text("ETHNOMED_TEMPORAL_TASK_QUEUE", "ethnomed-reports-v1").strip(),
             neo4j_uri=env_text("NEO4J_URI", "bolt://127.0.0.1:17687"),
         )
 
     def validate(self) -> None:
         if self.backend not in {"neo4j", "sqlite-baseline"}:
             raise ValueError("Invalid ETHNOMED_BACKEND configuration")
-        if self.report_engine not in {"deterministic", "langgraph"}:
+        if self.research_engine not in {"offline", "pydanticai"}:
+            raise ValueError("Invalid ETHNOMED_RESEARCH_ENGINE configuration")
+        if self.report_engine not in {"deterministic", "temporal"}:
             raise ValueError("Invalid ETHNOMED_REPORT_ENGINE configuration")
+        if self.report_engine == "temporal" and not all(
+            (self.temporal_address, self.temporal_namespace, self.temporal_task_queue)
+        ):
+            raise ValueError("Temporal address, namespace, and task queue are required")
         if self.backend == "neo4j":
             try:
                 uri = urlsplit(self.neo4j_uri)

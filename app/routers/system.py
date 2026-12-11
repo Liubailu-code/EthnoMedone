@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse
 
 from app import graph, service
 from app.config import llm_configured
-from app.interactive_agent import langgraph_available
+from app.interactive_agent import online_enabled
 
 router = APIRouter()
 
@@ -55,5 +55,5 @@ def stats(request: Request):
     model = llm_configured()
     return {
         **data,
-        "capabilities": {**data["capabilities"], "llm": model, "research_llm": model and langgraph_available()},
+        "capabilities": {**data["capabilities"], "llm": model, "research_llm": model and online_enabled()},
     }

@@ -1,21 +1,26 @@
-# 报告 Worker 故障恢复
+# Temporal 报告 Worker 故障恢复
 
-2026-12-08 在独立本机 PostgreSQL 17 上验收。Worker 使用真实的 LangGraph PostgreSQL Checkpointer 和独立进程；工具读取使用明确启用的合成 SQLite 快照。没有外部模型调用，也不涉及线上或真实研究数据。
+本地验收使用 Temporal Python SDK 1.38.0、Temporal Development Server 1.32.3、PostgreSQL 17 和合成图数据。测试没有调用外部模型或真实研究数据。
 
-| 故障点 | 终止前可见状态 | 新进程恢复结果 |
-|---|---|---|
-| 工具已执行，范围材料和事件已写入事务但未提交 | `gathering`，0 条可见工具审计 | 未提交事务回滚；新进程重做查询，提交一份范围材料和 6 条工具审计 |
-| 范围审批已提交，草稿及其事件尚未提交 | `approved_scope`，审批有效，草稿不可见 | 从持久审批重做草稿，等待终审，不重复审批 |
-| 终稿已提交，LangGraph 节点尚未返回以保存执行位置 | `completed`，终稿哈希与终审一致 | 终态以审计库为准，Worker 重启后不再领取该任务，不产生重复终稿或事件 |
+| 故障点 | 恢复行为 |
+| --- | --- |
+| Activity 已提交材料，Worker 在返回结果前退出 | Temporal 重试 Activity，operation_key 读回已提交位置，工具审计和状态事件不重复 |
+| 同一审批节点收到并发提交 | Workflow Update 以版本和内容哈希校验，只有一个提交成功，另一个返回 409 |
+| Activity 执行期间取消 | Workflow 设置取消标记，已发出的外部调用允许完成，后续阶段不会越过 cancelled |
+| Worker 进程重新启动 | Event History 重放小型状态，Activity 只从审计账本继续，SSE 通过事件序号补读 |
 
-验收通过子进程的同步信号定位故障点，再强制终止测试 Worker，不靠固定延迟猜测时机。恢复后检查 7 条连续事件、2 条与各自哈希一致的审批记录、6 条工具审计及未改变的终稿。**零重复提交不等于工具调用恰好一次**：未提交的只读查询可重跑。测试不覆盖外部模型副作用、数据库本身崩溃或 Compose 部署。
+Activity 的幂等键由 run_id、阶段、输入哈希和固定 read_context 哈希组成。PostgreSQL report_operations 账本保存 workflow_id、Temporal run_id、版本、读取上下文和结果摘要。业务材料、审批和 SSE 事件仍由 AuditStore 保存，Temporal Workflow 只保存控制状态。
 
-Worker 通过 PostgreSQL 连接池和会话级按报告 advisory lock 互斥。外部 RPC 执行期间不保持审计事务，锁连接在提交完成后显式释放。图谱、检索和瞬态模型错误按任务列的 `attempt_count` 与 `next_retry_at` 退避，超过上限后记录 `retry_exhausted` 并进入失败态。
+本机全仓回归含 PostgreSQL 和 Temporal 集成用例。端口绑定受限时，OTLP 回环测试按环境条件跳过。完整 Compose 与远程 CI 待实跑。
 
-对隔离的测试数据库设置 `ETHNOMED_TEST_POSTGRES_URL` 后执行：
+启动本地服务可以使用 Temporal CLI 或 Compose。官方 CLI 的开发服务命令如下。
 
-```powershell
-python -m pytest -q tests/test_audit.py -k process_death
+```bash
+temporal server start-dev
 ```
 
-本轮定向用例 1 通过、1 跳过（Worker 不支持以 SQLite 作为审计库）；同一隔离 PostgreSQL 下全仓回归 192 通过、16 跳过（未启用 Neo4j 集成测试）。JUnit 记录位于 `runtime/sprint-c-worker-fault-c46d8785/`。
+也可以启用 compose.dev.yaml 的 temporal profile，再为 API 和 Worker 注入 ETHNOMED_TEMPORAL_ADDRESS、ETHNOMED_TEMPORAL_TASK_QUEUE、ETHNOMED_AUDIT_DATABASE_URL 和 ETHNOMED_REPORT_ENGINE=temporal。
+
+```bash
+python scripts/run_report_worker.py --workers 4
+```

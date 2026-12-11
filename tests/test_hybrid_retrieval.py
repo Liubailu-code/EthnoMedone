@@ -401,6 +401,7 @@ def test_live_hybrid_scope_dense_modes_and_historical_citation(tmp_path, monkeyp
     monkeypatch.setattr(hybrid, "MAX_POOL", 512)
     monkeypatch.setattr(hybrid, "EXACT_SCOPE_LIMIT", 200)
     monkeypatch.setenv("ETHNOMED_AGENT_TEXT_SHARING", "1")
+    monkeypatch.setenv("ETHNOMED_RESEARCH_ENGINE", "pydanticai")
     from app.publication import switch
     switch(v2, reason="synthetic agent retrieval")
     provider = SwitchDuringChat()

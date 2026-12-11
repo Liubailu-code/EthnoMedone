@@ -36,7 +36,7 @@ def main():
 
             def mock_research(route):
                 requests.append(route.request)
-                result = {"engine": "langgraph", "read_context": pinned, "citations": []}
+                result = {"engine": "pydanticai", "read_context": pinned, "citations": []}
                 if len(requests) == 1:
                     result.update(status="needs_clarification", answer="Choose an entity", clarification_query="fixture",
                                   candidates=[{"item": {"id": "H0000001", "name": "Synthetic alpha"}},

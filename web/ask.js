@@ -236,7 +236,7 @@ function renderAnswer(data, question) {
 
   const meta = $('#answer-meta');
   meta.replaceChildren();
-  meta.append(element('span', '', data.engine === 'langgraph' ? '模型辅助整理' : '图谱证据检索'));
+  meta.append(element('span', '', data.engine === 'pydanticai' ? '模型辅助整理' : '图谱证据检索'));
   if (typeof data.timing_ms === 'number') {
     meta.append(element('span', '', `用时 ${numberFormat.format(Math.round(data.timing_ms))} ms`));
   }

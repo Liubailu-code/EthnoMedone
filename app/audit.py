@@ -46,7 +46,7 @@ _INITIAL_SCHEMA = (
     )""",
 )
 REPORT_RUNNABLE_STATUSES = ("planning", "clarification_pending", "gathering", "approved_scope", "approved_final")
-REPORT_WORKER_ENGINES = frozenset({"langgraph"})
+REPORT_WORKER_ENGINES = frozenset({"temporal"})
 _WORKER_STATUSES = ",".join(f"'{status}'" for status in REPORT_RUNNABLE_STATUSES)
 _WORKER_FILTER = ("workflow='research_report' AND (state_json::jsonb->>'report_engine')='langgraph' "
                   f"AND status IN ({_WORKER_STATUSES})")
@@ -90,7 +90,14 @@ _POSTGRES_MIGRATIONS = (_INITIAL_SCHEMA, (
     *(f"ALTER TABLE workflow_runs ADD COLUMN {column} {definition}" for column, definition in _RUN_COLUMNS),
     "DROP INDEX IF EXISTS workflow_report_runnable",
     f"CREATE INDEX workflow_report_runnable ON workflow_runs (run_id) WHERE {_WORKER_FILTER}",
-), (_REPORT_LIST_INDEX,))
+), (_REPORT_LIST_INDEX,), (
+    "DROP INDEX IF EXISTS workflow_report_runnable",
+    """CREATE TABLE report_operations (
+        operation_key TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES workflow_runs(run_id),
+        workflow_id TEXT NOT NULL, temporal_run_id TEXT NOT NULL, version BIGINT NOT NULL,
+        read_context_json TEXT NOT NULL, result_json TEXT NOT NULL
+    )""",
+))
 
 
 class AuditUnavailable(RuntimeError):
@@ -305,13 +312,11 @@ class AuditStore:
             raise AuditUnavailable("Background reports require PostgreSQL audit storage")
         return self._database_url
 
-    def runnable_reports(self, *, after: str = "", limit: int = 32) -> list[str]:
-        self.require_postgres()
+    def report_operation(self, run_id: str, operation_key: str) -> dict | None:
         with self._transaction() as db:
-            rows = self._execute(db, f"SELECT run_id FROM workflow_runs WHERE {_WORKER_FILTER} "
-                                 "AND run_id>? AND (next_retry_at IS NULL OR next_retry_at<=?) ORDER BY run_id LIMIT ?",
-                                 (after, time.time(), limit)).fetchall()
-        return [row["run_id"] for row in rows]
+            row = self._execute(db, "SELECT result_json FROM report_operations WHERE run_id=? AND operation_key=?",
+                                (run_id, operation_key)).fetchone()
+        return json.loads(row["result_json"]) if row else None
 
     @contextmanager
     def report_worker_lock(self, run_id: str):
@@ -360,7 +365,7 @@ class AuditStore:
     def transition_report(self, before: dict, after: dict, *, approval: dict | None = None,
                           required_approval: dict | None = None, tool_audits=(),
                           attempt_count: int = 0, next_retry_at: float | None = None,
-                          event_type: str = "state_changed") -> None:
+                          event_type: str = "state_changed", operation_key: str | None = None) -> None:
         """Commit the state and its side effects against the prior row version."""
         run_id = before["run_id"]
         with self._transaction(write=True) as db:
@@ -392,6 +397,14 @@ class AuditStore:
                 details.update(gate=approval["gate"], decision=approval["decision"])
             if attempt_count:
                 details.update(attempt_count=attempt_count, next_retry_at=next_retry_at, error=after["error"])
+            if operation_key:
+                version = before.version + 1
+                receipt = report_position(after, version)
+                self._execute(db, "INSERT INTO report_operations VALUES (?,?,?,?,?,?,?)",
+                              (operation_key, run_id, after["workflow_id"], after["temporal_run_id"], version,
+                               _json(after["read_context"]), _json(receipt)))
+                details.update(workflow_id=after["workflow_id"], temporal_run_id=after["temporal_run_id"],
+                               version=version, operation_key=operation_key, read_context=after["read_context"])
             self._append_event(db, run_id, event_type, details)
 
     def _append_event(self, db, run_id: str, event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -453,3 +466,10 @@ class AuditStore:
             row = self._execute(db, "SELECT decision,content_hash,release_id FROM approvals WHERE run_id=? AND gate=?",
                                 (run_id, gate)).fetchone()
         return bool(row and row["decision"] == "approved" and row["content_hash"] == digest and row["release_id"] == release_id)
+
+
+def report_position(state: dict, version: int) -> dict:
+    """The report state carried by Temporal excludes the question and evidence."""
+    return {"status": state["status"], "version": version, "scope_hash": state.get("scope_hash"),
+            "report_hash": state.get("report_hash"), "graph_evidence_collected": bool(state.get("graph_evidence_collected")),
+            "read_context": state.get("read_context"), "text_release_id": state.get("text_release_id")}

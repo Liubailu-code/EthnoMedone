@@ -28,6 +28,7 @@ GROUPS = {
         "fetch_publications.py",
         "chunk_corpus.py",
         "suggest_corpus_links.py",
+        "audit_pubmed_pilot.py",
         "stage_pdf.py",
         "review_pdf_relations.py",
         "index_text_corpus.py",

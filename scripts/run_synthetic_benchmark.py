@@ -423,6 +423,7 @@ def main():
         parser.error("Use a new output directory under runtime/")
     os.environ.update(
         ETHNOMED_BACKEND="neo4j",
+        ETHNOMED_RESEARCH_ENGINE="pydanticai",
         ETHNOMED_TEXT_RETRIEVAL="1",
         ETHNOMED_AGENT_TEXT_SHARING="1",
         ETHNOMED_TEXT_MAX_CHUNKS="2500",

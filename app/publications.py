@@ -10,11 +10,12 @@ from xml.etree import ElementTree as ET
 
 import httpx
 
-from app.corpus import PUBMED_FORMAT, PUBMED_ID, encode
+from app.corpus import PUBMED_FORMAT, PUBMED_ID, encode, sha256
 
 BASE_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/"
 BATCH_SIZE = 100
 MAX_BYTES = 16 * 1024 * 1024
+PARSER_REVISION = "pubmed-efetch-v2"
 
 
 class PublicationError(ValueError):
@@ -129,6 +130,17 @@ def _record(citation, article, info) -> dict:
     identifiers = (info.findall("ArticleIdList/ArticleId") if info is not None else [])
     identifiers += article.findall("ArticleIdList/ArticleId")
     year = _text(article.find("Journal/JournalIssue/PubDate/Year")) or _text(article.find("Book/PubDate/Year"))
+    sections = [{"label": node.get("Label", ""), "text": content} for node in abstract if (content := _text(node))]
+    types = {_text(node) for node in article.findall("PublicationTypeList/PublicationType")}
+    related = {node.get("RefType") for node in citation.findall("CommentsCorrectionsList/CommentsCorrections")}
+    if "Retracted Publication" in types or related & {"RetractionIn", "PartialRetractionIn", "RetractedandRepublishedIn"}:
+        retraction_status = "retracted"
+    elif types & {"Retraction Notice", "Retraction of Publication"} or "RetractionOf" in related:
+        retraction_status = "retraction_notice"
+    elif "Expression of Concern" in types or related & {"ExpressionOfConcernIn", "ExpressionOfConcernFor"}:
+        retraction_status = "expression_of_concern"
+    else:
+        retraction_status = "no_notice_in_record"
     return {
         "pmid": _text(citation.find("PMID")),
         "doi": next((_text(node) for node in identifiers if node.get("IdType", "").lower() == "doi"), None),
@@ -136,7 +148,10 @@ def _record(citation, article, info) -> dict:
         "journal": _text(article.find("Journal/Title")) or _text(article.find("Book/BookTitle")),
         "pub_year": int(year) if re.fullmatch(r"[0-9]{4}", year) else None,
         "mesh_terms": sorted({_text(term) for term in citation.findall("MeshHeadingList/MeshHeading/DescriptorName")} - {""}),
-        "abstract_sections": [{"label": node.get("Label", ""), "text": content} for node in abstract if (content := _text(node))],
+        "abstract_sections": sections,
+        "abstract_sha256": sha256(encode(sections)),
+        "parser_revision": PARSER_REVISION,
+        "retraction_status": retraction_status,
         "copyright_notice": _text(article.find("Abstract/CopyrightInformation")),
     }
 
@@ -184,10 +199,11 @@ def collect(pubmed: PubMed, query: str, limit: int, output: Path) -> dict:
         _atomic_json(checkpoint, state)
     ids, records = state["selected_pmids"], state["records"]
     for start in range(len(records), len(ids), BATCH_SIZE):
-        records.extend(pubmed.fetch(ids[start:start + BATCH_SIZE]))
+        retrieved_at = datetime.now(timezone.utc).isoformat()
+        records.extend({**row, "collected_at": retrieved_at} for row in pubmed.fetch(ids[start:start + BATCH_SIZE]))
         _atomic_json(checkpoint, state)
     summary = {"selected": len(ids), "with_abstract": sum(bool(row["abstract_sections"]) for row in records)}
     summary["without_abstract"] = len(ids) - summary["with_abstract"]
-    _atomic_json(output, {**state, "status": "staging_only", "summary": summary})
+    _atomic_json(output, {**state, "status": "staging_only", "parser_revision": PARSER_REVISION, "summary": summary})
     checkpoint.unlink()
     return {**summary, "search_count": state["search_count"]}

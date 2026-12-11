@@ -1,6 +1,6 @@
-# EthnoMedOne 后续实施计划
+# EthnoMedOne 迁移记录与后续实验
 
-更新日期为 2026-12-11。本文是当前唯一的后续实施计划，基于已推送到 GitHub 的 `88a7a97` 工作树审计形成。
+更新日期为 2026-12-11。本文基于 `88a7a97` 的迁移前审计编写。Phase 0–2 已交付。Phase 3–5 保留为后续实验，当前交付范围以[产品实施总表](产品完整实现规划.md)为准。
 
 ## 已锁定决策
 
@@ -13,7 +13,13 @@
 
 PydanticAI 当前稳定版为 2.80.0，Temporal Python SDK 文档当前对应 1.38.0。实施时以官方稳定版本为起点，更新 `uv.lock` 并运行安全扫描。PydanticAI 2.80.0 同时包含近期安全修复，不能继续锁定 2.79.x 或更早版本。[PydanticAI 安装说明](https://ai.pydantic.dev/install/)，[PydanticAI 发布记录](https://github.com/pydantic/pydantic-ai/releases)，[Temporal Python 开发指南](https://docs.temporal.io/develop/python)
 
-## 审计后的基线
+## 实施进展（2026-12-11）
+
+- Phase 0–2 的引擎迁移已落地。离线为默认路径，联网问答显式启用 PydanticAI。Temporal 与 PostgreSQL 的隔离验收覆盖双审批、取消、Worker 强制退出、历史重放及 SSE 断点回读。
+- 审批 HTTP 接口先校验账本版本、内容哈希和操作身份，再使用 Temporal Update 在竞态中返回确定的 HTTP 409。Signal 是异步入口，复用相同的 Workflow 命令校验。
+- Phase 3 已暂存 300 篇 PubMed 摘要。字段预检、撤回标记核对和图谱候选链接已生成。语料发布、五组消融和 PROFILE 对照仍需逐条许可确认、链接复核和人工抽查。见 [PubMed 试点记录](sprint-a-validation.md#2026-12-11-pubmed-试点)。
+
+## 审计后的基线（迁移前）
 
 当前仓库已经具备以下工程基础。
 

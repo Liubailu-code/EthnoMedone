@@ -11,12 +11,14 @@ const runnable = new Set(['planning', 'clarification_pending', 'gathering', 'app
 const stopped = new Set(['completed', 'failed', 'rejected', 'cancelled']);
 
 const labels = {
+  created: '等待工作进程',
   planning: '准备执行',
   clarification_pending: '已确认药材',
   gathering: '整理证据中',
   waiting_input: '待确认药材',
   waiting_scope_review: '待范围审批',
   approved_scope: '范围已通过',
+  drafting_validation: '核验报告草稿',
   waiting_final_review: '待报告终审',
   approved_final: '终审已通过',
   completed: '已完成',
@@ -38,7 +40,6 @@ const textModes = {
 };
 const eventLabels = {
   workflow_started: '工作流已创建',
-  state_changed: '状态更新',
   graph_evidence_collected: '图谱证据已收集，等待文献阶段',
   retry_scheduled: '已安排后台重试',
   retry_exhausted: '重试次数已耗尽',
@@ -295,7 +296,7 @@ function renderMaterial(current, gate) {
 function render(current) {
   $('#run-view').hidden = false;
   const gate = gateFor(current.status);
-  const historical = !current.checkpoint_version || Boolean(gate && !current[gate === 'scope' ? 'scope_hash' : 'report_hash']);
+  const historical = current.report_engine === 'langgraph' || !current.checkpoint_version || Boolean(gate && !current[gate === 'scope' ? 'scope_hash' : 'report_hash']);
   $('#run-question').textContent = current.question;
 
   const indicator = $('#run-status');
@@ -317,7 +318,7 @@ function render(current) {
 
   const meta = [
     ['报告编号', current.run_id],
-    ['执行方式', current.report_engine === 'langgraph' ? 'LangGraph 工作流' : '本地确定性流程'],
+    ['执行方式', ({ temporal: 'Temporal 工作流', langgraph: '历史 LangGraph 工作流' })[current.report_engine] || '本地确定性流程'],
     ['数据来源', dataScope]
   ];
   meta.push(...contextFields.map(([label, key]) => [label, current.read_context?.[key]]));
@@ -390,7 +391,7 @@ function render(current) {
       openReview.href = reviewUrl(current.run_id, gate);
       openReview.textContent = `进入${reviewed[gate]}`;
     }
-    $('#advance-report').hidden = !runnable.has(current.status) || current.report_engine === 'langgraph' || historical;
+    $('#advance-report').hidden = !runnable.has(current.status) || current.report_engine === 'temporal' || historical;
     $('#cancel-report').hidden = stopped.has(current.status) || historical;
     $('#report-exports').hidden = current.status !== 'completed' || !current.report;
     const retryable = current.status === 'failed' &&
@@ -439,7 +440,7 @@ async function load(id) {
 }
 
 async function drive() {
-  for (let step = 0; step < 4 && state.report_engine !== 'langgraph' && runnable.has(state.status); step++) {
+  for (let step = 0; step < 4 && !['temporal', 'langgraph'].includes(state.report_engine) && runnable.has(state.status); step++) {
     const current = await request(`${runPath(state.run_id)}/resume`, {});
     if (current.status === state.status && current.updated_at === state.updated_at) break;
     accept(current);
@@ -476,7 +477,7 @@ async function refreshCurrent() {
 
 function schedule() {
   clearTimeout(timer);
-  if (!state || stopped.has(state.status) || document.hidden || !state.checkpoint_version) {
+  if (!state || stopped.has(state.status) || document.hidden || state.report_engine === 'langgraph' || !state.checkpoint_version) {
     closeEvents();
     return;
   }
@@ -555,6 +556,7 @@ if (review) {
     const reason = $('#review-reason').value.trim();
     if (!reviewer || (decision === 'rejection' && !reason)) throw new Error('请填写审阅人姓名及必要的说明理由。');
     const payload = { reviewer, content_hash: state[gate === 'scope' ? 'scope_hash' : 'report_hash'] };
+    if (state.report_engine === 'temporal') payload.version = state.version;
     if (decision === 'rejection') payload.reason = reason;
     accept(await request(`${runPath(state.run_id)}/${gate}-${decision}`, payload));
     await drive();

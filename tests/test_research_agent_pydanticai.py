@@ -70,7 +70,8 @@ def test_explicit_text_release_is_validated_before_provider_call(monkeypatch, pi
 
 @pytest.fixture
 def pinned_graph(monkeypatch):
-    pytest.importorskip("langgraph.graph")
+    pytest.importorskip("pydantic_ai")
+    monkeypatch.setenv("ETHNOMED_RESEARCH_ENGINE", "pydanticai")
     pinned = ReadContext("fixed-core", "fixed-evidence", "fixed-identity")
     selections = []
 
@@ -109,14 +110,14 @@ def test_multi_hop_graph_uses_one_context_and_returns_only_validated_output(monk
     monkeypatch.setattr(tools, "execute", execute)
     provider = Provider({"tool_calls": [call("resolve_entity", {"query": "fixture"})]},
                         {"tool_calls": [call("get_compounds", {"herb_id": "H0000001"})]},
-                        final(limitations=["Unvalidated provider output"]))
+                        final())
     runner = interactive_agent.InteractiveResearchAgent(adapter=provider)
     monkeypatch.setattr(app.state, "research_agent", runner, raising=False)
     monkeypatch.setattr(app.state, "research_limiter", ResearchLimiter(), raising=False)
     response = TestClient(app).post("/api/research", params=pinned.dict(), json={"question": "Find fixture", "mode": "llm"})
     assert response.status_code == 200
     result = response.json()
-    assert result["status"] == "completed" and result["engine"] == "langgraph"
+    assert result["status"] == "completed" and result["engine"] == "pydanticai"
     assert result["answer"] == "Fixture record. [1]" and result["citations"][0]["id"] == "fixture"
     assert "Unvalidated" not in json.dumps(result)
     assert seen == ["resolve_entity", "get_compounds"] and selections == [pinned.dict()]
@@ -301,3 +302,18 @@ def test_judge_requires_separate_configuration_and_does_not_affect_offline(monke
     assert result["status"] == "refused" and result["guard"]["reason"] == "judge_unavailable"
     assert not result["degraded"] and provider.calls == 0
     assert runner.run("Find the fixture", mode="offline")["status"] == "completed"
+
+
+@pytest.mark.parametrize("first", [
+    final("bad-citation"),
+    final(limitations=["unexpected"]),
+    {"content": "{invalid JSON"},
+    {"content": '{"claims":[{"text":"Fixture count 73.","citation_ids":["fixture"]}]}'},
+])
+def test_pydanticai_repairs_invalid_output_once(monkeypatch, pinned_graph, first):
+    monkeypatch.setattr(tools, "execute", lambda *_: {"citations": [{"id": "fixture", "text": "Fixture record."}]})
+    provider = Provider({"tool_calls": [call("get_compounds", {"herb_id": "H0000001"})]}, first, final())
+    result = interactive_agent.InteractiveResearchAgent(adapter=provider).run("Find the fixture", mode="llm")
+    assert provider.calls == 3
+    assert result["status"] == "completed" and result["answer"] == "Fixture record. [1]"
+    assert "guard" not in result

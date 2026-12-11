@@ -1,4 +1,5 @@
 """Offline writer, deliberately separate from the online read-only tool registry."""
+import logging
 import json
 import uuid
 from datetime import datetime, timezone
@@ -8,6 +9,8 @@ from neo4j import unit_of_work
 
 from app import graph
 from app.graph_bundle import EXPORTS, add_record_hash, load_manifest
+
+logger = logging.getLogger(__name__)
 
 LABELS = {"herbs": "Herb", "compounds": "Compound", "targets": "Target"}
 RELATIONSHIPS = {"herb_compound": ("Herb", "herb_id", "CONTAINS", "Compound", "compound_id"),
@@ -128,7 +131,7 @@ def import_bundle(bundle: Path, *, publish: bool = False, batch_size: int = 1000
                                 rows = []
                     if rows:
                         handle.execute_write(write, kind, rows)
-                    print(f"Imported {kind}: {info['count']}", flush=True)
+                    logger.info("import_completed", extra={"fields": {"kind": kind, "rows": info["count"]}})
 
             # Revalidation and publication share a transaction, not two separate commands.
             @unit_of_work(timeout=180)

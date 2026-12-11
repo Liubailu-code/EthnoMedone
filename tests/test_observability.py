@@ -43,12 +43,11 @@ def test_otlp_export_uses_correlated_metadata_and_does_not_capture_content(monke
         monkeypatch.setenv("NO_PROXY", "127.0.0.1")
         monkeypatch.delenv("OTEL_EXPORTER_OTLP_TRACES_COMPRESSION", raising=False)
         monkeypatch.delenv("OTEL_EXPORTER_OTLP_COMPRESSION", raising=False)
-        observability._tracer.cache_clear()
+        observability.shutdown()
         run_id = "a" * 32
         adapter_config = ModelConfig(base_url="https://fixture.invalid/v1", model="fixture", api_key="opaque-key-marker",
                                      input_cost_per_1k=1.0)
         try:
-            tracer = observability._tracer()
             with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, json={
                 "usage": {"prompt_tokens": 12, "completion_tokens": 3}, "output": "answer-marker",
             }))) as client:
@@ -58,11 +57,12 @@ def test_otlp_export_uses_correlated_metadata_and_does_not_capture_content(monke
                         with observability.span("tool.execute", "tool", tool="search_herbs"):
                             raise RuntimeError("exception-message-marker")
                     note(status="completed", query_vector=[1, 2], argument="argument-marker")
-            assert tracer.span_processor.force_flush(5000) and done.wait(5)
+            observability.shutdown()
+            assert done.wait(5)
         finally:
             server.shutdown()
             listener.join(5)
-            observability._tracer.cache_clear()
+            observability.shutdown()
 
     path, version, wire = received[0]
     assert path == "/api/public/otel/v1/traces" and version == "4"

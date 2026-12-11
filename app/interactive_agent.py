@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import math
-import os
+from app.settings import env_flag
+import threading
 import time
 import uuid
+from contextvars import ContextVar
 from importlib.util import find_spec
 from typing import Any, TypedDict
 
@@ -95,11 +97,15 @@ class ResearchState(TypedDict, total=False):
     pool: dict[str, Any]
     tool_results: list[dict[str, Any]]
     clarification: bool
+    # These fields are part of the graph contract. LangGraph only preserves
+    # keys declared on the state schema, so repair feedback must be explicit.
+    violations: list[str]
+    repair_count: int
 
 
 def reviewed_text_enabled() -> bool:
     return (service.backend() == "neo4j" and hybrid_retrieval.enabled()
-            and os.getenv("ETHNOMED_AGENT_TEXT_SHARING") == "1")
+            and env_flag("ETHNOMED_AGENT_TEXT_SHARING"))
 
 
 def _reviewed_text_tool(result, question, top_k, embedding, *, extractive_only=False, text_release_id=None):
@@ -156,6 +162,9 @@ class InteractiveResearchAgent:
         self.max_steps = max(1, max_steps)
         self.max_rounds = max(1, max_rounds)
         self.timeout_seconds = max(0.1, timeout_seconds)
+        self._active_request = ContextVar(f"research_request_{id(self)}")
+        self._compiled_flow = None
+        self._compile_lock = threading.Lock()
 
     def run(self, question: str, *, mode: str = "offline", top_k: int = 6,
             query_embedding: hybrid_retrieval.QueryEmbedding | None = None,
@@ -191,7 +200,7 @@ class InteractiveResearchAgent:
             result.update(status="refused", answer="查询向量仅用于已启用文本分享的联网科研模式，问题不超过 300 字符。")
             return result
         judge = None
-        if mode != "offline" and os.getenv("ETHNOMED_EVIDENCE_JUDGE") == "1":
+        if mode != "offline" and env_flag("ETHNOMED_EVIDENCE_JUDGE"):
             judge = evidence_judge.configured_judge(self.adapter)
             if judge is None:
                 result.update(status="refused", answer="独立证据核验未配置，已停止联网问答。",
@@ -255,6 +264,20 @@ class InteractiveResearchAgent:
                       status=legacy.get("status", "refused"), answer=legacy.get("answer", ""),
                       citations=legacy.get("citations", []), limitations=legacy.get("limitations", []),
                       read_context=legacy.get("read_context"))
+        for key in ("candidates", "clarification_query"):
+            if key in legacy:
+                result[key] = legacy[key]
+        if legacy.get("status") == "needs_clarification":
+            # The legacy result remains the compatibility source for offline
+            # answers. Its last resolution step carries the candidate rows,
+            # which are promoted into the public Agent contract here.
+            for step in reversed(result["trace"]):
+                detail = step.get("detail") if isinstance(step, dict) else None
+                if isinstance(detail, dict) and detail.get("items"):
+                    result["candidates"] = detail["items"]
+                    result["clarification_query"] = detail.get("arguments", {}).get("query")
+                    break
+            result.setdefault("clarification_query", question)
         result["timing_ms"] = round((time.perf_counter() - started) * 1000, 2)
         return result
 
@@ -295,7 +318,7 @@ class InteractiveResearchAgent:
              judge: ModelAdapter | None, text_release_id: str | None, allow_reviewed_text: bool) -> dict[str, Any]:
         from langgraph.graph import END, START, StateGraph
 
-        extractive_only = os.getenv("ETHNOMED_EXTRACTIVE_CHECK") == "1"
+        extractive_only = env_flag("ETHNOMED_EXTRACTIVE_CHECK")
         reviewed_text = (_reviewed_text_tool(result, question, top_k, query_embedding, extractive_only=extractive_only,
                                              text_release_id=text_release_id) if allow_reviewed_text else None)
         schemas = tools.schemas(reviewed_text=reviewed_text)
@@ -303,26 +326,36 @@ class InteractiveResearchAgent:
         prompt = SYSTEM_PROMPT
         if extractive_only:
             prompt += "\n每条陈述必须逐字引用所引记录的完整 text 字段，不得摘片、改述或推断；没有完整原文时不生成陈述。"
+        request_context = {"result": result, "question": question, "top_k": top_k, "started": started,
+                           "extractive_only": extractive_only, "reviewed_text": reviewed_text,
+                           "schemas": schemas, "names": names, "judge": judge, "prompt": prompt}
 
         def remaining_time():
-            remaining = self.timeout_seconds - (time.perf_counter() - started)
+            ctx = self._active_request.get()
+            remaining = self.timeout_seconds - (time.perf_counter() - ctx["started"])
             if remaining <= 0:
                 raise AgentBudgetExceeded("time budget exceeded")
             return remaining
 
         def model(state: ResearchState):
+            ctx = self._active_request.get()
             remaining = remaining_time()
             if state["rounds"] >= self.max_rounds:
                 raise AgentBudgetExceeded("round budget exceeded")
             messages = state["messages"]
             if state.get("violations"):
-                messages = [*messages, {"role": "system", "content":
-                    "上一轮输出未通过证据校验，请只修正这些问题并重新输出 JSON：" +
-                    ",".join(state["violations"])}]
-            options = {"tools": schemas, "max_tokens": top_k * 300}
+                repair = {"role": "system", "content":
+                          "上一轮输出未通过证据校验，请只修正这些问题并重新输出 JSON：" +
+                          ",".join(state["violations"])}
+                # Keep the tool payload as the final message in the provider
+                # request. This preserves the data/instruction boundary for
+                # providers that expect a tool result immediately before the
+                # repaired answer.
+                messages = [*messages[:-1], repair, messages[-1]] if messages else [repair]
+            options = {"tools": ctx["schemas"], "max_tokens": ctx["top_k"] * 300}
             if isinstance(self.adapter, ModelAdapter):
                 options["timeout"] = remaining
-            response = _metered_chat(self.adapter, result["usage"], messages, **options)
+            response = _metered_chat(self.adapter, ctx["result"]["usage"], messages, **options)
             remaining_time()
             message = response.payload["choices"][0]["message"]
             if not isinstance(message, dict):
@@ -331,17 +364,19 @@ class InteractiveResearchAgent:
             content = message.get("content")
             if not isinstance(calls, list) or (content is not None and not isinstance(content, str)):
                 raise ValueError("invalid provider message")
-            if calls and (state["rounds"] + 1 >= self.max_rounds or len(result["trace"]) + len(calls) > self.max_steps):
+            if calls and (state["rounds"] + 1 >= self.max_rounds
+                          or len(ctx["result"]["trace"]) + len(calls) > self.max_steps):
                 raise AgentBudgetExceeded("insufficient budget for this tool batch")
             return {"calls": calls, "content": content or "", "rounds": state["rounds"] + 1, "violations": []}
 
         def run_tools(state: ResearchState):
+            ctx = self._active_request.get()
             calls, call_ids = [], set()
             for call in state["calls"]:
                 call_id, function = call["id"], call["function"]
                 name, serialized = function["name"], function["arguments"]
                 if (call.get("type") != "function" or not isinstance(call_id, str) or not call_id or len(call_id) > 200
-                        or call_id in call_ids or name not in names or not isinstance(serialized, str) or len(serialized) > 6000):
+                        or call_id in call_ids or name not in ctx["names"] or not isinstance(serialized, str) or len(serialized) > 6000):
                     raise ToolContractError("invalid or unsupported tool call")
                 call_ids.add(call_id)
                 arguments = json.loads(serialized)
@@ -355,19 +390,20 @@ class InteractiveResearchAgent:
             for call_id, name, arguments in calls:
                 remaining_time()
                 try:
-                    output = self._call(result, name, arguments, pool, top_k, reviewed_text=reviewed_text)
+                    output = self._call(ctx["result"], name, arguments, pool, ctx["top_k"],
+                                       reviewed_text=ctx["reviewed_text"])
                 except (ToolContractError, ValidationError, ValueError) as exc:
-                    if len(result["trace"]) >= self.max_steps:
+                    if len(ctx["result"]["trace"]) >= self.max_steps:
                         raise AgentBudgetExceeded("tool budget exceeded") from exc
                     output = {"status": "error", "error_code": "invalid_arguments",
                               "message": "工具参数未通过校验，请依据工具 schema 修正后重试。",
                               "citations": []}
-                    result["trace"].append({"step": len(result["trace"]) + 1, "tool": name,
+                    ctx["result"]["trace"].append({"step": len(ctx["result"]["trace"]) + 1, "tool": name,
                                             "status": "invalid_arguments", "citation_count": 0})
                 remaining_time()
                 if output.get("resolution") in {"ambiguous", "candidates", "no_match"}:
                     candidates = output.get("items", [])
-                    result.update(status="needs_clarification", candidates=candidates,
+                    ctx["result"].update(status="needs_clarification", candidates=candidates,
                                   clarification_query=arguments.get("query"),
                                   answer="请确认候选实体的业务 ID。" if candidates else "当前版本未匹配实体，请核对名称或业务 ID。")
                     return {"clarification": True}
@@ -376,6 +412,7 @@ class InteractiveResearchAgent:
             return {"pool": pool, "tool_results": tool_results, "messages": messages}
 
         def validate(state: ResearchState):
+            ctx = self._active_request.get()
             remaining_time()
             content = state["content"].strip()
             if content.startswith("```json"):
@@ -390,52 +427,65 @@ class InteractiveResearchAgent:
                     return {"violations": violations, "repair_count": 1}
                 raise ValidationRejected("answer did not pass evidence validation")
             claims, used, violations = validate_claims(payload, state["pool"], tool_results=state["tool_results"],
-                                                       extractive_only=extractive_only)
+                                                       extractive_only=ctx["extractive_only"])
             if violations or not claims or any(not inspect_online_input(claim["text"]).allowed for claim in claims):
                 if "non_verbatim_claim" in violations:
-                    result["guard"] = {"category": "output", "reason": "non_verbatim_claim"}
+                    ctx["result"]["guard"] = {"category": "output", "reason": "non_verbatim_claim"}
                 if violations and state.get("tool_results") and state.get("repair_count", 0) < 1:
                     return {"violations": violations, "repair_count": 1}
                 raise ValidationRejected("answer did not pass evidence validation")
-            if judge is not None:
-                status = _verify_evidence(judge, started + self.timeout_seconds - time.perf_counter(), claims, state, result)
+            if ctx["judge"] is not None:
+                status = _verify_evidence(ctx["judge"], ctx["started"] + self.timeout_seconds - time.perf_counter(), claims, state, ctx["result"])
                 remaining_time()
                 if status != "passed":
-                    result["guard"] = {"category": "availability" if status == "unavailable" else "output",
+                    ctx["result"]["guard"] = {"category": "availability" if status == "unavailable" else "output",
                                        "reason": "judge_" + status}
                     raise ValidationRejected("answer did not pass independent evidence verification")
             # Limitations are project-owned text, not an unchecked provider output channel.
             indexes = {citation_id: index for index, citation_id in enumerate(used, 1)}
             answer = "\n".join(claim["text"] + " " + "".join(f"[{indexes[cid]}]" for cid in claim["citation_ids"])
                                for claim in claims)
-            result.update(status="completed", claims=claims, citations=[state["pool"][item] for item in used],
+            ctx["result"].update(status="completed", claims=claims, citations=[state["pool"][item] for item in used],
                           limitations=["数据库关联或文本共现不代表临床疗效或因果机制。",
                                        "引用核验不等于原文蕴含，研究结论仍需人工核对。"], answer=answer)
             return {"violations": [], "repair_count": state.get("repair_count", 0)}
 
-        flow = StateGraph(ResearchState)
-        def traced(callback, name, kind):
-            def node(state):
-                with observability.span(name, kind, run_id=result["run_id"]) as note:
-                    value = callback(state)
-                    note(status="ok")
-                    return value
-            return node
+        if self._compiled_flow is None:
+            with self._compile_lock:
+                if self._compiled_flow is not None:
+                    flow = None
+                else:
+                    flow = StateGraph(ResearchState)
 
-        flow.add_node("model", traced(model, "research.model", "chain"))
-        flow.add_node("tools", traced(run_tools, "research.tools", "chain"))
-        flow.add_node("validate", traced(validate, "research.validate", "guardrail"))
-        flow.add_edge(START, "model")
-        flow.add_conditional_edges("model", lambda state: "tools" if state["calls"] else "validate", ["tools", "validate"])
-        flow.add_conditional_edges("tools", lambda state: END if state["clarification"] else "model", [END, "model"])
-        flow.add_conditional_edges("validate",
-            lambda state: "model" if state.get("violations") and state.get("repair_count", 0) <= 1 else END,
-            ["model", END])
+                    def traced(callback, name, kind):
+                        def node(state):
+                            with observability.span(name, kind, run_id=self._active_request.get()["result"]["run_id"]) as note:
+                                value = callback(state)
+                                note(status="ok")
+                                return value
+                        return node
+
+                    flow.add_node("model", traced(model, "research.model", "chain"))
+                    flow.add_node("tools", traced(run_tools, "research.tools", "chain"))
+                    flow.add_node("validate", traced(validate, "research.validate", "guardrail"))
+                    flow.add_edge(START, "model")
+                    flow.add_conditional_edges("model", lambda state: "tools" if state["calls"] else "validate", ["tools", "validate"])
+                    flow.add_conditional_edges("tools", lambda state: END if state["clarification"] else "model", [END, "model"])
+                    flow.add_conditional_edges("validate",
+                        lambda state: "model" if state.get("violations") and state.get("repair_count", 0) <= 1 else END,
+                        ["model", END])
+                    self._compiled_flow = flow.compile()
         result["engine"] = "langgraph"
-        flow.compile().invoke({"messages": [{"role": "system", "content": prompt}, {"role": "user", "content": question}],
-                               "rounds": 0, "pool": {}, "tool_results": [], "clarification": False,
-                               "violations": [], "repair_count": 0},
-                              config={"recursion_limit": 2 * self.max_rounds + 2})
+        token = self._active_request.set(request_context)
+        try:
+            self._compiled_flow.invoke(
+                {"messages": [{"role": "system", "content": prompt}, {"role": "user", "content": question}],
+                 "rounds": 0, "pool": {}, "tool_results": [], "clarification": False,
+                 "violations": [], "repair_count": 0},
+                config={"recursion_limit": 2 * self.max_rounds + 2},
+            )
+        finally:
+            self._active_request.reset(token)
         result["timing_ms"] = round((time.perf_counter() - started) * 1000, 2)
         return result
 

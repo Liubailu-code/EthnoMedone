@@ -87,9 +87,9 @@ def test_http_staging_stays_opt_in_and_does_not_return_source_text(monkeypatch, 
     source.write_text("# Dosage\nrestricted marker", encoding="utf-8")
     (tmp_path / "outside.md").write_text("# Synthetic\nOutside marker", encoding="utf-8")
     workflow = IngestionWorkflow(AuditStore(tmp_path / "stage.sqlite"))
-    monkeypatch.setattr(main, "ingestion_workflow", workflow)
+    monkeypatch.setattr(main.app.state, "ingestion_workflow", workflow, raising=False)
     monkeypatch.delenv("ETHNOMED_INGEST_ROOT", raising=False)
-    client = TestClient(main.app)
+    client = TestClient(main.app, client=("127.0.0.1", 50000))
     url = "/api/workflows/ingest/stage"
     assert client.post(url, json={"source_path": "one.md"}).status_code == 404
     monkeypatch.setenv("ETHNOMED_INGEST_ROOT", str(root))

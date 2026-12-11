@@ -33,7 +33,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("ETHNOMED_RUNTIME", str(tmp_path / "runs"))
     for key in ("LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY"):
         monkeypatch.delenv(key, raising=False)
-    with TestClient(app) as test_client:
+    with TestClient(app, client=("127.0.0.1", 50000)) as test_client:
         yield test_client
 
 
@@ -87,6 +87,18 @@ def test_input_contract(client):
         assert client.post("/api/ask", json=payload).status_code == 422
     assert client.get("/api/herbs/H9999999").status_code == 404
     assert client.get("/api/evidence/../../.env").status_code == 404
+
+
+def test_request_body_limit_counts_chunks_before_dispatch(client):
+    def body():
+        yield b'{"question":"'
+        yield b'x' * 10_000
+        yield b'x' * 10_000
+        yield b'"}'
+
+    response = client.post("/api/ask", content=body(), headers={"Content-Type": "application/json"})
+    assert response.status_code == 413
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
 
 
 def test_unconfigured_llm_is_explicit(client):

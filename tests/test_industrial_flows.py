@@ -117,25 +117,66 @@ def test_model_adapter_circuit_opens_after_retryable_failures():
     assert fake.calls == 2
 
 
-def test_model_adapter_cost_budget_is_hard_and_does_not_record_overage():
-    class ExpensiveResponse:
-        def post(self, url, headers, json):
-            request = httpx.Request("POST", url)
-            return httpx.Response(200, request=request, json={
-                "choices": [], "usage": {"prompt_tokens": 4, "completion_tokens": 6},
-            })
+def test_model_adapter_cost_budget_rejects_before_transport():
+    def respond(_):
+        pytest.fail("an over-budget request must not reach the provider")
 
-    adapter = ModelAdapter(ModelConfig(
-        base_url="https://example.test/v1", model="demo", api_key="secret",
-        max_cost_usd=0.005, input_cost_per_1k=1.0, output_cost_per_1k=1.0,
-    ), client=ExpensiveResponse())
-    try:
-        adapter.chat([{"role": "user", "content": "x"}])
-    except BudgetExceeded as exc:
-        assert "cost" in str(exc)
-    else:
-        raise AssertionError("an over-budget response must be rejected")
-    assert adapter.total_cost_usd == 0
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        adapter = ModelAdapter(ModelConfig(
+            base_url="https://example.test/v1", model="demo", api_key="test",
+            max_cost_usd=0.005, output_cost_per_1k=1.0,
+        ), client=client)
+        with pytest.raises(BudgetExceeded, match="request cost"):
+            adapter.chat([{"role": "user", "content": "x"}], max_tokens=6)
+        assert adapter.total_cost_usd == 0
+
+
+def test_model_adapter_window_recovers_and_records_provider_overage(monkeypatch):
+    from app import model_adapter
+
+    now = 100.0
+    monkeypatch.setattr(model_adapter.time, "monotonic", lambda: now)
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(200, json={"usage": {"completion_tokens": 5}})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        adapter = ModelAdapter(ModelConfig(
+            base_url="https://example.test/v1", model="demo", api_key="test", output_cost_per_1k=1,
+            max_cost_usd=0.004, window_max_cost_usd=0.006, cost_window_seconds=30,
+        ), client=client)
+        messages = [{"role": "user", "content": "x"}]
+        with pytest.raises(BudgetExceeded, match="cost"):
+            adapter.chat(messages, max_tokens=4)
+        assert adapter.total_cost_usd == 0.005
+        with pytest.raises(BudgetExceeded, match="window cost"):
+            adapter.chat(messages, max_tokens=2)
+        assert len(requests) == 1
+        now += 30
+        assert adapter.total_cost_usd == 0
+        with pytest.raises(BudgetExceeded, match="cost"):
+            adapter.chat(messages, max_tokens=4)
+        assert len(requests) == 2
+
+
+def test_model_adapter_does_not_retry_or_open_circuit_on_4xx():
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(401)
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        adapter = ModelAdapter(ModelConfig(
+            base_url="https://example.test/v1", model="demo", api_key="test",
+            max_retries=2, circuit_failures=1,
+        ), client=client)
+        for _ in range(2):
+            with pytest.raises(ModelAdapterError, match="HTTP 401"):
+                adapter.chat([{"role": "user", "content": "x"}])
+    assert len(calls) == 2
 
 
 def test_report_workflow_is_idempotent_and_two_gate(monkeypatch, tmp_path):

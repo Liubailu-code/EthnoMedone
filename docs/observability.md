@@ -2,7 +2,7 @@
 
 ## 本地默认行为
 
-`ETHNOMED_TELEMETRY_ENABLED` 默认为 `0`，不初始化 SDK 或 Exporter，不依赖 Langfuse。`POST /api/research` 的每次已受理执行在现有 SQLite/PostgreSQL `AuditStore` 中保存 `interactive_research` 脱敏概要：运行 ID、状态、模式、版本上下文、降级标记、护栏代码、工具名/耗时/引用数量和已收到的模型用量。不记录问题、工具参数、答案、语料摘录、向量或密钥；`/api/research` 的离线模式也不再生成旧版完整运行副本。旧 `/api/ask` 的落盘及 `/api/runs` 回读方式不变。报告审计库仍须保存审批材料以支持续跑，不能把它当作脱敏追踪库。
+`ETHNOMED_TELEMETRY_ENABLED` 默认为 `0`，不初始化 SDK 或 Exporter，不依赖 Langfuse。`POST /api/research` 的每次已受理执行在现有 SQLite/PostgreSQL `AuditStore` 中保存 `interactive_research` 脱敏概要：运行 ID、状态、模式、版本上下文、降级标记、护栏代码、工具名/耗时/引用数量和已收到的模型用量。不记录问题、工具参数、答案、语料摘录、向量或密钥；`/api/research` 的离线模式也不再生成旧版完整运行副本。`/api/ask` 同样记录脱敏概要。为支持 `/api/runs` 回读，本地完整回读文件保存最多 256 条、7 天。正常退出时 API 和独立 Worker 刷新并关闭 OTLP exporter。报告审计库仍须保存审批材料以支持续跑，不能把它当作脱敏追踪库。
 
 `model_calls` 是 Agent 交给适配器的调用次数，不是 HTTP 重试次数。Token 数来自收到的用量字段；设置 `LLM_INPUT_COST_PER_1K` 或 `LLM_OUTPUT_COST_PER_1K` 后才有估算金额，且不含失败请求可能产生的费用或基础设施成本。
 

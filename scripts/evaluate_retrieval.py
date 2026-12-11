@@ -114,14 +114,15 @@ def score(ids: list[str], judgments: dict[str, int], k: int, *, ndcg_k: int = 10
     }
 
 
-def evaluate(plan: Plan, k: int, *, run_rerank=False, run_search=hybrid.search, reranker=None) -> dict:
+def evaluate(plan: Plan, k: int, *, run_rerank=False, graph_rerank=False, run_search=hybrid.search, reranker=None) -> dict:
     if not 1 <= k <= 20:
         raise ValueError("k must be between 1 and 20")
     context = plan.model_dump(include={"core_release_id", "evidence_release_id", "identity_release_id"})
     arms = [("lexical", "lexical", False, False), ("vector", "vector", False, False),
             ("hybrid", "hybrid", False, False), ("hybrid_graph", "hybrid", True, False)]
     if run_rerank:
-        arms.append(("hybrid_rerank", "hybrid", False, True))
+        name = "hybrid_graph_rerank" if graph_rerank else "hybrid_rerank"
+        arms.append((name, "hybrid", graph_rerank, True))
     report = {}
     for name, mode, filter_entities, rerank in arms:
         rows = []
@@ -169,7 +170,10 @@ def main():
     parser.add_argument("--development-plan", type=Path, help="reject normalized query overlap")
     parser.add_argument("--k", type=int, choices=range(1, 21), default=10)
     parser.add_argument("--allow-external-rerank", action="store_true")
+    parser.add_argument("--graph-rerank", action="store_true", help="Apply the graph restriction before reranking")
     args = parser.parse_args()
+    if args.graph_rerank and not args.allow_external_rerank:
+        parser.error("--graph-rerank requires --allow-external-rerank")
     if args.check_only and args.allow_external_rerank:
         parser.error("--check-only cannot request external reranking")
     output = args.output.resolve() if args.output else None
@@ -186,7 +190,7 @@ def main():
         if args.check_only:
             print(json.dumps(audit, ensure_ascii=False, indent=2))
             return
-        report = evaluate(plan, args.k, run_rerank=args.allow_external_rerank)
+        report = evaluate(plan, args.k, run_rerank=args.allow_external_rerank, graph_rerank=args.graph_rerank)
         output.parent.mkdir(parents=True, exist_ok=True)
         with output.open("x", encoding="utf-8") as stream:
             json.dump({**report, "plan_sha256": audit["plan_sha256"], "preflight": audit}, stream, ensure_ascii=False, indent=2)

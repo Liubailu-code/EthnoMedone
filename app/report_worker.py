@@ -2,19 +2,19 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-import os
 import time
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from app import observability
 from app.audit import AuditStore, AuditUnavailable
+from app.settings import bounded_int
 from app.workflows import ResearchReportWorkflow, WorkflowConflict
 
 
 class ReportPosition(TypedDict):
     run_id: str
     status: str
-    next_retry_at: float | None
+    next_retry_at: NotRequired[float]
 
 
 class ReportWorker:
@@ -35,8 +35,11 @@ class ReportWorker:
                     current = self.workflow.get(run_id)
                     if not current or current["status"] != "cancelled":
                         raise
-            return {"status": current["status"] if current else "missing",
-                    "next_retry_at": getattr(current, "next_retry_at", None) if current else None}
+            result = {"status": current["status"] if current else "missing"}
+            next_retry_at = getattr(current, "next_retry_at", None) if current else None
+            if next_retry_at is not None:
+                result["next_retry_at"] = next_retry_at
+            return result
 
         def route(position: ReportPosition):
             if position["status"] in self.workflow.runnable:
@@ -83,8 +86,10 @@ class ReportWorker:
             elif snapshot.next:
                 resume = None
             else:
-                resume = {"run_id": run_id, "status": current["status"],
-                          "next_retry_at": getattr(current, "next_retry_at", None)}
+                resume = {"run_id": run_id, "status": current["status"]}
+                next_retry_at = getattr(current, "next_retry_at", None)
+                if next_retry_at is not None:
+                    resume["next_retry_at"] = next_retry_at
             self.graph.invoke(resume, config, durability="sync")
             return True
 
@@ -104,7 +109,7 @@ def open_worker(store: AuditStore) -> Iterator[ReportWorker]:
     except ImportError:
         raise AuditUnavailable("Install the 'worker' extra to run LangGraph reports") from None
 
-    pool_size = max(2, min(32, int(os.getenv("ETHNOMED_REPORT_WORKER_POOL", "8"))))
+    pool_size = bounded_int("ETHNOMED_REPORT_WORKER_POOL", 8, 2, 32)
     with ConnectionPool(store.require_postgres(), min_size=1, max_size=pool_size, timeout=5, open=False,
                         kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row}) as pool:
         saver = PostgresSaver(pool)

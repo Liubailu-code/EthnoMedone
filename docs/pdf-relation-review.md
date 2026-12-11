@@ -1,6 +1,6 @@
 # PDF 关系候选审核
 
-本地管理脚本 `scripts/review_pdf_relations.py` 使用 PostgreSQL 审计库。它不开放 HTTP 写入口，不连接 Neo4j，也不改变任何发布版本。运行环境需安装项目的 `postgres` 扩展，并配置 `ETHNOMED_AUDIT_DATABASE_URL`；未配置时命令拒绝运行，不会回退至 SQLite。
+本地管理脚本 `scripts/review_pdf_relations.py` 使用 PostgreSQL 审计库。CLI 和 `/relation-review.html` 共用 PostgreSQL 审核账本。审核只改变候选和审核记录，图发布由发布脚本执行。运行环境需安装项目的 `postgres` 扩展，并配置 `ETHNOMED_AUDIT_DATABASE_URL`；未配置时命令拒绝运行，不会回退至 SQLite。
 
 ## 提交候选
 
@@ -27,6 +27,8 @@
 
 ## 审核操作
 
+在 `/sources.html` 进入「PDF 关系审核」，输入来源命名空间即可分页查看队列。选择候选后，按页面定位回到原 PDF 核对，并以当前候选哈希和修订提交决定。远程部署使用操作令牌，审计记录绑定配置的审核人。
+
 ```powershell
 python scripts/review_pdf_relations.py submit <PDF暂存目录ID> .\candidates.json
 python scripts/review_pdf_relations.py list local-study --status pending --limit 25
@@ -40,4 +42,4 @@ python scripts/review_pdf_relations.py decide local-study <候选ID> accept --ca
 
 ## 验收范围
 
-隔离 PostgreSQL 17 上已验证命名空间隔离、去重、拒绝受限切片、接受/拒绝/撤回、并发裁决及失败回滚。审核仍只影响待发布候选。[合成 PDF 两版发布验收](synthetic-pdf-relation-release.md) 另在隔离 Neo4j 上验证了撤回后的结构边和历史引用。自动候选抽取、审核页面、真实 OA 文章审核和生产图增量发布仍未验收。
+隔离 PostgreSQL 17 上已验证命名空间隔离、去重、拒绝受限切片、接受/拒绝/撤回、并发裁决及失败回滚。审核仍只影响待发布候选。[合成 PDF 两版发布验收](synthetic-pdf-relation-release.md) 另在隔离 Neo4j 上验证了撤回后的结构边和历史引用。真实 OA 文章审核、自动候选抽取和生产图增量发布待验收。

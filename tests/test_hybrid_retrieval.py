@@ -62,7 +62,7 @@ def test_local_api_is_opt_in_and_guard_runs_before_database(monkeypatch):
     monkeypatch.delenv("NEO4J_PASSWORD", raising=False)
     monkeypatch.delenv("ETHNOMED_TEXT_RETRIEVAL", raising=False)
     monkeypatch.delenv("ETHNOMED_QUERY_EMBEDDING_ENABLED", raising=False)
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 50000))
     assert client.post("/api/retrieve", json={"query": "research"}).status_code == 409
     assert client.get("/api/retrieve", params={"q": "research", "entity_ids": "H0000001"}).status_code == 409
     assert client.get("/api/retrieve", params={"q": "research", "include_graph_context": True}).status_code == 409
@@ -80,12 +80,12 @@ def test_report_text_is_opt_in_and_requires_a_compatible_release(tmp_path, monke
     from app.workflows import ResearchReportWorkflow
 
     workflow = ResearchReportWorkflow(AuditStore(tmp_path / "report.sqlite"))
-    monkeypatch.setattr(main, "report_workflow", workflow)
+    monkeypatch.setattr(main.app.state, "report_workflow", workflow, raising=False)
     monkeypatch.setenv("ETHNOMED_REPORT_ENGINE", "deterministic")
     monkeypatch.setenv("ETHNOMED_BACKEND", "neo4j")
     monkeypatch.setattr(service, "request_scope", lambda *_: nullcontext(ReadContext("core-1", "ev-1", "id-1")))
     monkeypatch.delenv("ETHNOMED_TEXT_RETRIEVAL", raising=False)
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 50000))
     path = "/api/workflows/reports"
     payload = {"question": "reviewed fixture", "subjects": ["H0000001"], "include_reviewed_text": True}
     assert client.get(f"{path}/options").json() == {"reviewed_text_enabled": False, "reviewed_text_modes": [], "llm_draft_enabled": False}
@@ -117,7 +117,7 @@ def test_report_text_is_opt_in_and_requires_a_compatible_release(tmp_path, monke
 @pytest.mark.parametrize("mode", ["lexical", "hybrid", "hybrid-rerank"])
 def test_report_pins_reviewed_text_through_clarification_and_approval(tmp_path, monkeypatch, mode):
     import httpx
-    from app import main, query_embeddings, workflows
+    from app import main, query_embeddings, report_workflow
     from app.audit import AuditStore
     from app.model_adapter import ModelAdapter, ModelConfig
     from app.publication import switch
@@ -157,22 +157,22 @@ def test_report_pins_reviewed_text_through_clarification_and_approval(tmp_path, 
         return httpx.Response(200, json={"results": [{"index": 0}]})
 
     mock_provider = httpx.Client(transport=httpx.MockTransport(provider))
-    monkeypatch.setattr(query_embeddings, "_adapter", lambda config: ModelAdapter(config, client=mock_provider))
+    monkeypatch.setattr(query_embeddings, "shared_model_adapter", lambda config: ModelAdapter(config, client=mock_provider))
     for name, value in {"ETHNOMED_QUERY_EMBEDDING_ENABLED": "1", "EMBEDDING_BASE_URL": "https://fixture.invalid/v1",
                         "EMBEDDING_MODEL": "fixture-embedding", "EMBEDDING_MODEL_REVISION": "report-fixture-v1",
                         "EMBEDDING_DIMENSIONS": "3", "EMBEDDING_API_KEY": "report-fixture-key"}.items():
         monkeypatch.setenv(name, value)
     reranker = Reranker(ModelAdapter(ModelConfig(base_url="https://fixture.invalid/v1", model="fixture-rerank",
                                                 api_key="report-fixture-key"), client=mock_provider))
-    monkeypatch.setattr(workflows, "configured_reranker", lambda: reranker)
+    monkeypatch.setattr(report_workflow, "configured_reranker", lambda: reranker)
     if mode != "lexical":
         vectors = EmbeddingBundle.model_validate({"text_release_id": release, "model_revision": "report-fixture-v1",
             "dimensions": 3, "rows": [{"chunk_id": row["id"], "content_hash": row["content_hash"],
                                        "vector": [1.0, 0.0, 0.0]} for row in chunks]})
         import_embeddings(core, vectors)
     store = AuditStore(tmp_path / "report.sqlite")
-    monkeypatch.setattr(main, "report_workflow", ResearchReportWorkflow(store))
-    client = TestClient(app)
+    monkeypatch.setattr(main.app.state, "report_workflow", ResearchReportWorkflow(store), raising=False)
+    client = TestClient(app, client=("127.0.0.1", 50000))
     result = client.post("/api/workflows/reports", json={"question": "青石", "subjects": ["同名药"],
                                                          "include_reviewed_text": True, "text_mode": mode})
     assert result.status_code == 200
@@ -265,7 +265,7 @@ def test_live_hybrid_scope_dense_modes_and_historical_citation(tmp_path, monkeyp
         "rows": [{"chunk_id": row["id"], "content_hash": row["content_hash"], "vector": vector}
                  for row, vector in zip(chunks, [[0, 1, 0], [1, 0, 0]])],
     }))
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 50000))
     filters = {**v2, "q": "青石", "entity_ids": "H0000001"}
     lexical = client.get("/api/retrieve", params=filters)
     assert lexical.status_code == 200, lexical.text

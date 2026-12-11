@@ -2,6 +2,7 @@
 import argparse,json,os,sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from app.logging_setup import configure_logging
 from app.identity_bundle import build,import_bundle
 from app.graph_bundle import DEFAULT_SOURCE
 

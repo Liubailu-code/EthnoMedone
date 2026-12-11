@@ -19,7 +19,7 @@ def test_default_does_not_fall_back_to_sqlite(monkeypatch):
     from fastapi.testclient import TestClient
     from app.main import app
     monkeypatch.delenv('ETHNOMED_BACKEND',raising=False);monkeypatch.delenv('NEO4J_PASSWORD',raising=False)
-    with TestClient(app) as c:
+    with TestClient(app, client=("127.0.0.1", 50000)) as c:
         assert c.get('/api/health').status_code==200
         assert c.get('/api/ready').status_code==503
         assert c.get('/api/stats').status_code==503
@@ -80,7 +80,7 @@ def test_live_graph_resolution_context_switch_citations_and_failure(tmp_path,mon
             assert graph.read('compare',first_id='H0000001',second_id='H0000002',context=service.context())['total']==1
         with pytest.raises(InvalidContext):graph.read('compounds',herb_id='H0000001',context={'core_release_id':'unpublished'})
         with pytest.raises(InvalidContext):graph.read('compounds',herb_id='H0000001',context={**versions[0],'evidence_release_id':versions[1]['evidence_release_id']})
-        with TestClient(app) as c:
+        with TestClient(app, client=("127.0.0.1", 50000)) as c:
             first=c.get('/api/graph/herbs/H0000001/compounds',params={**versions[0],'limit':1}).json()
             second=c.get('/api/graph/herbs/H0000001/compounds',params={**first['read_context'],'limit':1,'after':first['next_cursor']}).json()
             assert first['items'][0]['item']['id']!=second['items'][0]['item']['id'] and not second['truncated']
@@ -92,7 +92,7 @@ def test_live_graph_resolution_context_switch_citations_and_failure(tmp_path,mon
         assert install_profile(root/'v1/profiles')['already_imported']
         profile_v1=json.loads((root/'v1/profiles/manifest.json').read_text())['release_id']
         profile_v2=json.loads((root/'v2/profiles/manifest.json').read_text())['release_id']
-        with TestClient(app) as c:
+        with TestClient(app, client=("127.0.0.1", 50000)) as c:
             detail=c.get('/api/entities/herb/H0000001',params=versions[0])
             assert detail.status_code==200
             item=detail.json()

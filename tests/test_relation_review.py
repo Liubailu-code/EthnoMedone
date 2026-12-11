@@ -275,3 +275,33 @@ def test_release_demo_rejects_shared_or_remote_databases(url, postgres):
 
     with pytest.raises(ValueError, match="loopback demo URL"):
         _demo_url(url, postgres=postgres)
+
+
+
+def test_review_http_uses_authenticated_identity_and_rejects_stale_revision(store_factory, staged, monkeypatch):
+    from contextlib import closing
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    with closing(_postgres(store_factory)) as audit:
+        folder, batch, _ = staged()
+        reviews = RelationReviewStore(audit)
+        reviews.submit(folder, CandidateBatch.model_validate(batch))
+        monkeypatch.setattr(app.state, "audit_store", audit, raising=False)
+        monkeypatch.setenv("ETHNOMED_OPERATOR_TOKEN", "fixture-review-key")
+        monkeypatch.setenv("ETHNOMED_OPERATOR_NAME", "bound-reviewer")
+        client = TestClient(app, client=("192.0.2.10", 51000))
+        path = "/api/relation-review/source-a"
+        assert client.get(path).status_code == 401
+        headers = {"Authorization": "Bearer fixture-review-key"}
+        queue = client.get(path, headers=headers)
+        candidate, = queue.json()["items"]
+        path += "/" + candidate["candidate_id"]
+        body = _decision(candidate, "accept").model_dump()
+        assert client.post(path, headers={**headers, "Origin": "https://other.example"}, json=body).status_code == 403
+        result = client.post(path, headers=headers, json=body)
+        assert result.status_code == 200, result.text
+        assert result.json()["event"]["reviewer"] == "bound-reviewer"
+        assert client.post(path, headers=headers, json=body).status_code == 409
+        updated = client.get(path, headers=headers).json()
+        assert updated["candidate"]["revision"] == 1 and len(updated["events"]) == 1

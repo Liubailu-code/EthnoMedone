@@ -1,0 +1,167 @@
+/*
+ * Local self-hosted Animate.css-compatible motion primitives for EthnoMedOne.
+ * Tuned to a calm, scholarly classical-scroll rhythm (zero CDN dependencies, CSP-safe).
+ */
+:root {
+  --animate-duration: 0.52s;
+  --animate-delay: 0s;
+  --animate-repeat: 1;
+  --animate-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate__animated {
+  animation-duration: var(--animate-duration);
+  animation-fill-mode: both;
+  animation-timing-function: var(--animate-ease);
+}
+
+.animate__animated.animate__fast {
+  animation-duration: 0.36s;
+}
+
+.animate__animated.animate__faster {
+  animation-duration: 0.24s;
+}
+
+.animate__animated.animate__slow {
+  animation-duration: 0.78s;
+}
+
+.animate__animated.animate__slower {
+  animation-duration: 1.05s;
+}
+
+.animate__animated.animate__delay-1 {
+  animation-delay: 60ms;
+}
+
+.animate__animated.animate__delay-2 {
+  animation-delay: 120ms;
+}
+
+.animate__animated.animate__delay-3 {
+  animation-delay: 180ms;
+}
+
+.animate__animated.animate__delay-4 {
+  animation-delay: 240ms;
+}
+
+.animate__animated.animate__delay-5 {
+  animation-delay: 300ms;
+}
+
+.animate__animated.animate__delay-6 {
+  animation-delay: 360ms;
+}
+
+@keyframes emFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate__fadeIn {
+  animation-name: emFadeIn;
+}
+
+@keyframes emFadeInUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.animate__fadeInUp {
+  animation-name: emFadeInUp;
+}
+
+@keyframes emFadeInDown {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -14px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.animate__fadeInDown {
+  animation-name: emFadeInDown;
+}
+
+@keyframes emFadeInLeft {
+  from {
+    opacity: 0;
+    transform: translate3d(-14px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.animate__fadeInLeft {
+  animation-name: emFadeInLeft;
+}
+
+@keyframes emZoomIn {
+  from {
+    opacity: 0;
+    transform: scale3d(0.96, 0.96, 1);
+  }
+  to {
+    opacity: 1;
+    transform: scale3d(1, 1, 1);
+  }
+}
+
+.animate__zoomIn {
+  animation-name: emZoomIn;
+}
+
+@keyframes emPulse {
+  0%, 100% {
+    transform: scale3d(1, 1, 1);
+  }
+  50% {
+    transform: scale3d(1.025, 1.025, 1);
+  }
+}
+
+.animate__pulse {
+  animation-name: emPulse;
+  animation-timing-function: ease-in-out;
+}
+
+@keyframes emSoftReveal {
+  from {
+    opacity: 0.65;
+    transform: translate3d(0, 12px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.animate__softReveal {
+  animation-name: emSoftReveal;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate__animated {
+    animation: none !important;
+    transition: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+}

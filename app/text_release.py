@@ -1,6 +1,6 @@
 """Explicit local publication of reviewed corpus chunks; no online write API."""
 import json
-import os
+from app.settings import env_text
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated
@@ -30,7 +30,7 @@ _CONSTRAINTS = (
 
 def text_chunk_budget() -> int:
     try:
-        budget = int(os.getenv("ETHNOMED_TEXT_MAX_CHUNKS", str(DEFAULT_TEXT_CHUNKS)))
+        budget = int(env_text("ETHNOMED_TEXT_MAX_CHUNKS", str(DEFAULT_TEXT_CHUNKS)))
     except ValueError:
         budget = 0
     if not DEFAULT_TEXT_CHUNKS <= budget <= MAX_TEXT_CHUNKS:

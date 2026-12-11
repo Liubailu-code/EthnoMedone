@@ -1,5 +1,5 @@
 """Bounded, named Cypher reads. No user/model-provided query execution API."""
-import os
+from app.settings import Settings, env_text
 from contextlib import contextmanager
 from functools import lru_cache
 
@@ -22,11 +22,11 @@ def _driver(uri: str, user: str, password: str):
 
 
 def driver():
-    password = os.getenv("NEO4J_PASSWORD")
+    password = env_text("NEO4J_PASSWORD")
     if not password:
         raise GraphUnavailable("请配置 NEO4J_PASSWORD 并导入/发布核心图。")
-    return _driver(os.getenv("NEO4J_URI", "bolt://127.0.0.1:17687"),
-                   os.getenv("NEO4J_USER", "neo4j"), password)
+    return _driver(Settings.from_env().neo4j_uri,
+                   env_text("NEO4J_USER", "neo4j"), password)
 
 
 def close():
@@ -40,7 +40,7 @@ def close():
 @contextmanager
 def session():
     try:
-        with driver().session(database=os.getenv("NEO4J_DATABASE", "neo4j"),
+        with driver().session(database=env_text("NEO4J_DATABASE", "neo4j"),
                               default_access_mode=READ_ACCESS, fetch_size=1000) as handle:
             yield handle
     except (Neo4jError, ServiceUnavailable, SessionExpired, OSError) as exc:

@@ -1,12 +1,12 @@
 """Opt-in OTLP tracing. Never attach request bodies or exceptions to spans."""
 import math
-import os
 import re
+import threading
 from contextlib import contextmanager
-from functools import lru_cache
 from logging import getLogger
 
 from app.config import valid_provider_base_url
+from app.settings import env_flag, env_text
 
 _logger = getLogger(__name__)
 _KINDS = {"agent": "agent", "chain": "chain", "tool": "tool", "retriever": "retriever",
@@ -28,9 +28,36 @@ def attributes(values):
     return result
 
 
-@lru_cache(maxsize=1)
+_provider = None
+_initialized = False
+_provider_lock = threading.Lock()
+
+
 def _tracer():
-    endpoint = os.getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "").strip()
+    global _provider, _initialized
+    with _provider_lock:
+        if not _initialized:
+            _provider = _create_provider()
+            _initialized = True
+        return _provider.get_tracer("ethnomedone") if _provider is not None else None
+
+
+def shutdown() -> None:
+    global _provider, _initialized
+    with _provider_lock:
+        provider = _provider
+        _provider = None
+        _initialized = False
+    if provider is not None:
+        try:
+            if not provider.force_flush(timeout_millis=5000):
+                _logger.warning("EthnoMedOne telemetry flush timed out")
+        finally:
+            provider.shutdown()
+
+
+def _create_provider():
+    endpoint = env_text("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "").strip()
     if not endpoint or not valid_provider_base_url(endpoint):
         _logger.warning("EthnoMedOne telemetry has no valid OTLP trace endpoint")
         return None
@@ -42,10 +69,10 @@ def _tracer():
         from opentelemetry.sdk.trace.sampling import ALWAYS_ON
 
         # A private provider excludes unrelated auto-instrumentation (HTTP/DB payloads).
-        provider = TracerProvider(resource=Resource({"service.name": "ethnomedone"}), sampler=ALWAYS_ON)
+        provider = TracerProvider(resource=Resource({"service.name": "ethnomedone"}), sampler=ALWAYS_ON, shutdown_on_exit=False)
         provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint, timeout=3),
                                                        max_queue_size=512, max_export_batch_size=64))
-        return provider.get_tracer("ethnomedone")
+        return provider
     except (ImportError, ValueError, RuntimeError):
         _logger.warning("EthnoMedOne OTLP instrumentation is unavailable; check the observability extra and configuration")
         return None
@@ -53,7 +80,7 @@ def _tracer():
 
 @contextmanager
 def span(name, kind, *, run_id=None, **fields):
-    tracer = _tracer() if os.getenv("ETHNOMED_TELEMETRY_ENABLED") == "1" else None
+    tracer = _tracer() if env_flag("ETHNOMED_TELEMETRY_ENABLED") else None
     if tracer is None:
         yield lambda **_: None
         return

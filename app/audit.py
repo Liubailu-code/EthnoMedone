@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -12,7 +11,9 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+from app.settings import env_text
 from app.config import runtime_path
+from app.postgres_events import notify
 
 
 def _json(value: Any) -> str:
@@ -55,6 +56,10 @@ _RUN_COLUMNS = (
     ("max_attempts", "INTEGER NOT NULL DEFAULT 4"),
     ("next_retry_at", "DOUBLE PRECISION"),
 )
+_REPORT_LIST_INDEX = (
+    "CREATE INDEX IF NOT EXISTS workflow_report_history ON workflow_runs (created_at DESC, run_id DESC) "
+    "WHERE workflow='research_report'"
+)
 _POSTGRES_MIGRATIONS = (_INITIAL_SCHEMA, (
     "CREATE INDEX IF NOT EXISTS workflow_report_runnable ON workflow_runs (run_id) "
     "WHERE workflow='research_report' AND (state_json::jsonb->>'report_engine')='langgraph' "
@@ -85,7 +90,7 @@ _POSTGRES_MIGRATIONS = (_INITIAL_SCHEMA, (
     *(f"ALTER TABLE workflow_runs ADD COLUMN {column} {definition}" for column, definition in _RUN_COLUMNS),
     "DROP INDEX IF EXISTS workflow_report_runnable",
     f"CREATE INDEX workflow_report_runnable ON workflow_runs (run_id) WHERE {_WORKER_FILTER}",
-))
+), (_REPORT_LIST_INDEX,))
 
 
 class AuditUnavailable(RuntimeError):
@@ -133,7 +138,7 @@ class AuditStore:
                     self._pool.close()
                 raise AuditUnavailable("Configured PostgreSQL audit storage is unavailable") from None
         else:
-            raw = path or os.getenv("ETHNOMED_AUDIT_DB", str(runtime_path() / "audit.sqlite"))
+            raw = path or env_text("ETHNOMED_AUDIT_DB", str(runtime_path() / "audit.sqlite"))
             self.path = Path(raw).expanduser().resolve()
             self.path.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -144,7 +149,7 @@ class AuditStore:
 
     @classmethod
     def from_env(cls, *, pool_size: int = 8) -> AuditStore:
-        url = os.getenv("ETHNOMED_AUDIT_DATABASE_URL", "").strip()
+        url = env_text("ETHNOMED_AUDIT_DATABASE_URL", "").strip()
         if url and not url.startswith(("postgresql://", "postgres://")):
             raise AuditUnavailable("ETHNOMED_AUDIT_DATABASE_URL must be a PostgreSQL URL")
         return cls(database_url=url or None, pool_size=pool_size)
@@ -186,6 +191,7 @@ class AuditStore:
             with self._transaction(write=True) as db:
                 for statement in _INITIAL_SCHEMA:
                     db.execute(statement.format(audit_id="INTEGER PRIMARY KEY AUTOINCREMENT"))
+                db.execute(_REPORT_LIST_INDEX)
                 existing = {row["name"] for row in db.execute("PRAGMA table_info(workflow_runs)")}
                 for column, definition in _RUN_COLUMNS:
                     if column not in existing:
@@ -259,6 +265,31 @@ class AuditStore:
         self.create_run(run_id=run_id, operation_key=f"research:{run_id}", workflow="interactive_research",
                         state=summary, release_id=context.get("core_release_id"),
                         event=("research_finished", {"status": status}))
+
+    def list_reports(self, *, before: str | None = None, limit: int = 20) -> dict[str, Any]:
+        if not 1 <= limit <= 100:
+            raise ValueError("Report list limit must be 1 to 100")
+        # Page by the immutable creation time and ID so report updates do not move rows between pages.
+        with self._transaction() as db:
+            anchor = None
+            if before is not None:
+                anchor = self._execute(db, "SELECT created_at FROM workflow_runs WHERE run_id=? AND workflow='research_report'", (before,)).fetchone()
+                if anchor is None:
+                    raise ValueError("Unknown report history cursor")
+            question = "state_json::jsonb ->> 'question'" if self.backend == "postgresql" else "json_extract(state_json, '$.question')"
+            fields = f"run_id, status, release_id, created_at, updated_at, SUBSTR({question}, 1, 120) AS question_preview"
+            query = f"SELECT {fields} FROM workflow_runs WHERE workflow='research_report'"
+            ordering = " ORDER BY created_at DESC, run_id DESC LIMIT ?"
+            rows = (self._execute(db, query + ordering, (limit + 1,)).fetchall() if anchor is None
+                    else self._execute(db, query + " AND (created_at, run_id) < (?, ?)" + ordering,
+                                       (anchor["created_at"], before, limit + 1)).fetchall())
+        items = []
+        for row in rows[:limit]:
+            item = dict(row)
+            if not isinstance(item["question_preview"], str):
+                item["question_preview"] = ""
+            items.append(item)
+        return {"items": items, "next_before": items[-1]["run_id"] if len(rows) > limit else None}
 
     def run_status(self, run_id: str) -> str | None:
         with self._transaction() as db:
@@ -374,6 +405,8 @@ class AuditStore:
         sequence = int(row["sequence"])
         self._execute(db, "INSERT INTO workflow_events VALUES (?,?,?,?,?)",
                       (run_id, sequence, event_type, _json(payload), time.time()))
+        if self._database_url is not None:
+            notify(db, run_id)
         return {"run_id": run_id, "sequence": sequence, "type": event_type, "payload": payload}
 
     def append_event(self, run_id: str, event_type: str, payload: dict[str, Any]) -> dict[str, Any]:

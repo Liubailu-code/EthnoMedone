@@ -1,4 +1,5 @@
 """Read-only source export plus audited, immutable identity-extension publication."""
+import logging
 import json
 import hashlib
 import uuid
@@ -7,6 +8,8 @@ from app import graph
 from app.entity_resolution import normalize
 from app.graph_bundle import DEFAULT_SOURCE, file_hash, source_connection, canonical, add_record_hash
 from app.evidence_bundle import Writer
+
+logger = logging.getLogger(__name__)
 
 
 def build(source, output, *, synthetic=False):
@@ -108,7 +111,7 @@ def import_bundle(bundle):
                     batch.append(json.loads(line))
                     if len(batch)==1000: h.execute_write(write,batch);batch=[]
                 if batch: h.execute_write(write,batch)
-                print('Imported '+kind,flush=True)
+                logger.info("import_completed", extra={"fields": {"kind": kind}})
         @unit_of_work(timeout=180)
         def finish(tx):
             report={}

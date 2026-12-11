@@ -1,11 +1,11 @@
 """Opt-in second model for checking support against already shared citations."""
 
 import json
-import os
 
 from app.config import valid_provider_base_url
 from app.guards import inspect_online_input
-from app.model_adapter import ModelAdapter, ModelConfig
+from app.model_adapter import ModelAdapter, ModelConfig, shared_model_adapter
+from app.settings import provider_values
 
 _MAX_CLAIMS = 6
 _MAX_CITATIONS = 3
@@ -21,13 +21,12 @@ PROMPT = (
 
 
 def configured_judge(generator: ModelAdapter) -> ModelAdapter | None:
-    values = {key: os.getenv("EVIDENCE_JUDGE_" + key.upper(), "").strip() for key in ("base_url", "model", "api_key")}
-    values["base_url"] = values["base_url"].rstrip("/")
+    values = provider_values("EVIDENCE_JUDGE")
     if not valid_provider_base_url(values["base_url"]) or not values["api_key"] or not 1 <= len(values["model"]) <= 160:
         return None
     if values["model"] == getattr(getattr(generator, "config", None), "model", None):
         return None
-    return ModelAdapter(ModelConfig(**values, timeout_seconds=8.0, max_tokens=160, max_retries=0))
+    return shared_model_adapter(ModelConfig(**values, timeout_seconds=8.0, max_tokens=160, max_retries=0))
 
 
 def prepare_batch(claims: list[dict], pool: dict, messages: list[dict]) -> list[dict] | None:

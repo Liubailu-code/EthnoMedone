@@ -77,7 +77,8 @@ def test_research_route_binds_retrieval_to_original_question_and_pinned_releases
     runner = interactive_agent.InteractiveResearchAgent(adapter=provider)
     monkeypatch.setattr("app.main.InteractiveResearchAgent", lambda: runner)
     body = {"question": QUESTION, "mode": "llm", "top_k": 2, **({"query_embedding": EMBEDDING} if embed else {})}
-    response = TestClient(app).post("/api/research", json=body)
+    with TestClient(app) as client:
+        response = client.post("/api/research", json=body)
     assert response.status_code == 200
     result = response.json()
     assert result["status"] == "completed" and result["citations"] == [item]

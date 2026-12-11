@@ -40,6 +40,7 @@ switch ($Action) {
         Write-Output 'PostgreSQL audit database: postgresql://127.0.0.1:5432/ethnomed'
         if ($Full) {
             Write-Output 'Langfuse: http://127.0.0.1:3000'
+            Write-Output 'Report API: http://127.0.0.1:18868'
             Write-Output 'Neo4j browser: http://127.0.0.1:17474'
         }
     }

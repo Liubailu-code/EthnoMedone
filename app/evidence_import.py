@@ -1,4 +1,5 @@
 """Private evidence writer. Publishes only against its matching frozen core snapshot."""
+import logging
 import json
 import uuid
 from datetime import datetime, timezone
@@ -8,6 +9,8 @@ from neo4j import unit_of_work
 from app import graph
 from app.evidence_bundle import DATASETS, load, rows
 from app.graph_bundle import add_record_hash
+
+logger = logging.getLogger(__name__)
 
 LABELS = dict(source_releases="SourceRelease", hc_assertions="Assertion", ct_assertions="Assertion",
               source_records="SourceRecord", observations="ActivityObservation")
@@ -139,10 +142,10 @@ def import_bundle(bundle, *, publish=False, audit_only=False, batch_size=1000):
                             done += len(batch)
                             batch = []
                             if done % 100000 == 0:
-                                print(f"Imported {kind}: {done}", flush=True)
+                                logger.info("import_progress", extra={"fields": {"kind": kind, "rows": done}})
                     if batch:
                         handle.execute_write(write, kind, batch)
-                    print(f"Completed {kind}: {manifest['files'][kind]['count']}", flush=True)
+                    logger.info("import_completed", extra={"fields": {"kind": kind, "rows": manifest["files"][kind]["count"]}})
 
             @unit_of_work(timeout=300)
             def finish(tx):

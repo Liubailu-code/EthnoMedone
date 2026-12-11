@@ -1,14 +1,13 @@
 """Bounded model-assisted selection of verbatim, approved report evidence."""
 import json
-import os
 from dataclasses import replace
-from functools import lru_cache
 
 from app.config import valid_provider_base_url
 from app.corpus import CLINICAL_TEXT, sha256
 from app.guards import UNSUPPORTED_CLAIM_RE, inspect_online_input
-from app.model_adapter import ModelAdapter, ModelAdapterError, ModelConfig
+from app.model_adapter import ModelAdapter, ModelAdapterError, ModelConfig, shared_model_adapter
 from app.query_embeddings import provider_fingerprint
+from app.settings import env_flag
 
 VERSION = "extractive-v1"
 MAX_EXCERPTS = 4
@@ -33,13 +32,12 @@ class DraftRejected(RuntimeError):
     pass
 
 
-@lru_cache(maxsize=4)
 def _adapter(config: ModelConfig) -> ModelAdapter:
-    return ModelAdapter(config)
+    return shared_model_adapter(config)
 
 
 def configured_adapter() -> ModelAdapter:
-    if os.getenv("ETHNOMED_REPORT_DRAFT_SHARING") != "1":
+    if not env_flag("ETHNOMED_REPORT_DRAFT_SHARING"):
         raise DraftUnavailable("External report drafting is not enabled")
     config = ModelConfig.from_env()
     if (not valid_provider_base_url(config.base_url) or not config.api_key.strip()

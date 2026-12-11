@@ -1,9 +1,10 @@
 """Opt-in reranking of bounded excerpts, never of the whole corpus."""
 import math
-import os
 from typing import NamedTuple
 
-from app.model_adapter import ModelAdapter, ModelAdapterError, ModelConfig
+from app.config import valid_provider_base_url
+from app.model_adapter import ModelAdapter, ModelAdapterError, ModelConfig, shared_model_adapter
+from app.settings import env_flag, env_text, provider_values
 
 MAX_CANDIDATES = 20
 
@@ -45,19 +46,16 @@ class Reranker(NamedTuple):
 
 
 def configured_reranker() -> Reranker:
-    if os.getenv("ETHNOMED_RERANK_ENABLED") != "1":
+    if not env_flag("ETHNOMED_RERANK_ENABLED"):
         raise RerankUnavailable("External reranking is not enabled")
     try:
-        raw_price = os.getenv("RERANK_COST_PER_SEARCH_UNIT_USD", "").strip()
+        raw_price = env_text("RERANK_COST_PER_SEARCH_UNIT_USD", "").strip()
         price = float(raw_price) if raw_price else None
         if price is not None and (not math.isfinite(price) or not 0 <= price <= 1_000_000):
             raise ValueError
     except ValueError:
         raise RerankUnavailable("Invalid rerank price configuration") from None
-    config = ModelConfig(base_url=os.getenv("RERANK_BASE_URL", "").strip().rstrip("/"),
-                         api_key=os.getenv("RERANK_API_KEY", "").strip(),
-                         model=os.getenv("RERANK_MODEL", "").strip(), max_retries=0, timeout_seconds=8.0)
-    adapter = ModelAdapter(config)
-    if not adapter.configured:
+    config = ModelConfig(**provider_values("RERANK"), max_retries=0, timeout_seconds=8.0)
+    if not valid_provider_base_url(config.base_url) or not config.model or not config.api_key:
         raise RerankUnavailable("Rerank provider is not configured")
-    return Reranker(adapter, price)
+    return Reranker(shared_model_adapter(config), price)

@@ -1,16 +1,15 @@
 """Explicit external encoding of a bounded user query, never of source excerpts."""
 import hashlib
 import json
-import os
 from dataclasses import dataclass
-from functools import lru_cache
 
 from pydantic import ValidationError
 
+from app.config import valid_provider_base_url
 from app.guards import inspect_input
 from app.hybrid_retrieval import QueryEmbedding, RetrievalUnavailable
-from app.config import valid_provider_base_url
-from app.model_adapter import ModelAdapter, ModelAdapterError, ModelConfig
+from app.model_adapter import ModelAdapter, ModelAdapterError, ModelConfig, shared_model_adapter
+from app.settings import env_flag, env_text, provider_values
 
 
 def provider_fingerprint(*parts: object) -> str:
@@ -45,24 +44,17 @@ class QueryEncoder:
             raise RetrievalUnavailable("Query embedding provider request or vector validation failed") from None
 
 
-@lru_cache(maxsize=4)
-def _adapter(config: ModelConfig) -> ModelAdapter:
-    return ModelAdapter(config)
-
-
 def configured_encoder() -> QueryEncoder:
-    if os.getenv("ETHNOMED_QUERY_EMBEDDING_ENABLED") != "1":
+    if not env_flag("ETHNOMED_QUERY_EMBEDDING_ENABLED"):
         raise RetrievalUnavailable("External query embedding is not enabled")
-    base_url = os.getenv("EMBEDDING_BASE_URL", "").strip().rstrip("/")
-    model = os.getenv("EMBEDDING_MODEL", "").strip()
-    revision = os.getenv("EMBEDDING_MODEL_REVISION", "").strip()
-    key = os.getenv("EMBEDDING_API_KEY", "").strip()
+    values = provider_values("EMBEDDING")
+    revision = env_text("EMBEDDING_MODEL_REVISION").strip()
     try:
-        dimensions = int(os.getenv("EMBEDDING_DIMENSIONS", ""))
-        if (not valid_provider_base_url(base_url) or not model or not key
+        dimensions = int(env_text("EMBEDDING_DIMENSIONS", ""))
+        if (not valid_provider_base_url(values["base_url"]) or not values["model"] or not values["api_key"]
                 or not 1 <= len(revision) <= 160 or not 1 <= dimensions <= 4096):
             raise ValueError
     except ValueError:
         raise RetrievalUnavailable("Query embedding provider or model revision is not configured") from None
-    config = ModelConfig(base_url=base_url, model=model, api_key=key, max_retries=0, timeout_seconds=6.0)
-    return QueryEncoder(_adapter(config), revision, dimensions)
+    config = ModelConfig(**values, max_retries=0, timeout_seconds=6.0)
+    return QueryEncoder(shared_model_adapter(config), revision, dimensions)

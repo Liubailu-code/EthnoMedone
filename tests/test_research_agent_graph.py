@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from app.access import ResearchLimiter
 from app import interactive_agent, service, tools
 from app.main import app
 from app.model_adapter import ModelAdapterError
@@ -95,7 +96,7 @@ def test_multi_hop_graph_uses_one_context_and_returns_only_validated_output(monk
     pinned, selections = pinned_graph
     seen = []
     audit = AuditStore(tmp_path / "audit.sqlite")
-    monkeypatch.setattr(main, "audit_store", audit)
+    monkeypatch.setattr(main.app.state, "audit_store", audit, raising=False)
 
     def execute(name, arguments):
         assert service.context() == pinned
@@ -110,7 +111,8 @@ def test_multi_hop_graph_uses_one_context_and_returns_only_validated_output(monk
                         {"tool_calls": [call("get_compounds", {"herb_id": "H0000001"})]},
                         final(limitations=["Unvalidated provider output"]))
     runner = interactive_agent.InteractiveResearchAgent(adapter=provider)
-    monkeypatch.setattr("app.main.InteractiveResearchAgent", lambda: runner)
+    monkeypatch.setattr(app.state, "research_agent", runner, raising=False)
+    monkeypatch.setattr(app.state, "research_limiter", ResearchLimiter(), raising=False)
     response = TestClient(app).post("/api/research", params=pinned.dict(), json={"question": "Find fixture", "mode": "llm"})
     assert response.status_code == 200
     result = response.json()
@@ -215,7 +217,7 @@ def test_independent_judge_checks_only_claim_and_visible_excerpt(monkeypatch, pi
     from app.model_adapter import ModelAdapter, ModelConfig
 
     audit = AuditStore(tmp_path / "audit.sqlite")
-    monkeypatch.setattr(main, "audit_store", audit)
+    monkeypatch.setattr(main.app.state, "audit_store", audit, raising=False)
     monkeypatch.setenv("ETHNOMED_EVIDENCE_JUDGE", "1")
     question = "Search the catalog for a privately named sample."
     excerpt = "The specimen was not present."
@@ -235,12 +237,14 @@ def test_independent_judge_checks_only_claim_and_visible_excerpt(monkeypatch, pi
     provider = Provider({"tool_calls": [call("get_compounds", {"herb_id": "H0000001"})]},
                         {"content": json.dumps({"claims": [{"text": claim, "citation_ids": [citation["id"]]}]})})
     runner = interactive_agent.InteractiveResearchAgent(adapter=provider)
-    monkeypatch.setattr(main, "InteractiveResearchAgent", lambda: runner)
+    monkeypatch.setattr(app.state, "research_agent", runner, raising=False)
+    monkeypatch.setattr(app.state, "research_limiter", ResearchLimiter(), raising=False)
     monkeypatch.setattr(interactive_agent.legacy_agent, "ask", lambda *a, **k: pytest.fail("must not use offline fallback"))
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
         config = ModelConfig(base_url="https://fixture.invalid/v1", api_key="fixture", model="different-judge",
-                             input_cost_per_1k=1, output_cost_per_1k=1, max_retries=0)
+                             input_cost_per_1k=1, output_cost_per_1k=1, max_tokens=160,
+                             max_cost_usd=2, window_max_cost_usd=2, max_retries=0)
         monkeypatch.setattr(evidence_judge, "configured_judge", lambda _: ModelAdapter(config, client=client))
         response = TestClient(app).post("/api/research", json={"question": question, "mode": "auto"})
     assert response.status_code == 200

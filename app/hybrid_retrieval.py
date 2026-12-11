@@ -1,5 +1,5 @@
 """Bounded local retrieval from a pinned, approved Neo4j text release."""
-import os
+from app.settings import env_flag
 import re
 from collections import defaultdict
 from typing import Annotated, Literal
@@ -71,7 +71,7 @@ class RetrievalUnavailable(RuntimeError):
 
 
 def enabled() -> bool:
-    return os.getenv("ETHNOMED_TEXT_RETRIEVAL") == "1"
+    return env_flag("ETHNOMED_TEXT_RETRIEVAL")
 
 
 def pin_text_release(core_release_id: str, release_id: str | None = None) -> str | None:

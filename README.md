@@ -153,7 +153,11 @@ docker compose up --build
 
 > 应用不会自动加载 `.env` 文件，请在 Shell 或进程管理器中显式注入环境变量，切勿提交真实密钥。
 
-### 4. 按需开启高级模式
+#脚本可通过 `python scripts/ethnomed.py` 按用途浏览。用 `python scripts/ethnomed.py eval evaluate.py` 运行离线开发回归，原有脚本路径也可直接执行。核心依赖导出至 `requirements-lock.txt`，扩展使用 `uv sync --locked --extra <扩展名>`。
+
+[合成规模评测](docs/synthetic-scale-benchmark.md)记录了隔离 Neo4j 上 2,400 条切片、100 道开发题及五组检索消融。
+
+## 4. 按需开启高级模式
 
 - **联网探索问答**：安装 `.[research]` 并配置 `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY`。若需允许发送已审核摘录，需单独开启 `ETHNOMED_TEXT_RETRIEVAL=1` 与 `ETHNOMED_AGENT_TEXT_SHARING=1`；如需独立 Judge，另行配置 `ETHNOMED_EVIDENCE_JUDGE=1` 与 `EVIDENCE_JUDGE_*`（详见 [可观测性与护栏说明](docs/observability.md)）。
 - **后台报告 Worker**：安装 `.[worker]`，在 API 与 Worker 进程配置相同的 `ETHNOMED_AUDIT_DATABASE_URL` 和图库环境变量，在 API 设置 `ETHNOMED_REPORT_ENGINE=langgraph`，并独立运行：

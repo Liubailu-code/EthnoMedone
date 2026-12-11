@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app.logging_setup import configure_logging
 from app import graph
 from app.graph_bundle import load_manifest
 from app.graph_import import audit, import_bundle

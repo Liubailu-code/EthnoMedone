@@ -7,7 +7,7 @@
 - `app/model_adapter.py`：OpenAI-compatible Chat/Embedding/Rerank 统一适配器；并发、超时、指数退避、429/5xx 熔断、Token/费用预算；失败不会静默切换，离线结果必须显式标记 `degraded`。
 - 模型适配器按进程内 Provider 配置复用连接池、并发信号量、熔断器和费用预算；应用生命周期结束时统一关闭连接。联网问答把剩余截止时间透传到聊天请求和重试等待。
 - `app/guards.py`：临床/注入输入拦截，固定工具输出的引用存在性、数值/比较符号和合规核验；外部文献只能作为有界 JSON 数据块进入提示词。
-- `app/interactive_agent.py`：受控多轮 Agent，复用 `tools.py` 白名单和固定 `ReadContext`；支持 `offline`、`llm`、显式降级的 `auto` 三种模式。
+- `app/interactive_agent.py`：受控多轮 Agent，复用 `tools.py` 白名单和固定 `ReadContext`；支持 `offline`、`llm`、显式降级的 `auto` 三种模式。在线问答图在进程内 Agent 生命周期首次使用时编译并复用，每个请求通过 `ContextVar` 注入适配器、工具 schema、Judge 与时间预算。
 - `app/workflows.py`：`ResearchReportWorkflow` 的歧义确认、固定工具调用、范围审批、报告终审、内容哈希和幂等 `operation_key`；`IngestionWorkflow` 的 JSON/Markdown 语义/标题切片、失败隔离和审核队列。
 - `app/audit.py`：报告状态、审批、工具摘要与 SSE 回放支持显式配置 PostgreSQL；包含版本化迁移、并发幂等创建、按任务递增事件序号和状态/事件同事务写入。默认本地 SQLite 审计文件保持离线可用。报告状态可包含用户问题与证据片段，应用数据库应限制访问；原始语料文件和密钥不进入数据库迁移，入库切片留在本地 staging。
 - `app/mcp_server.py`：只读 MCP facade；可选安装 FastMCP 后以 `stdio` 暴露同一工具注册表，不接受任意 Cypher/SQL。

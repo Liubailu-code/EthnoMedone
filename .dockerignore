@@ -1,5 +1,6 @@
 *
-!requirements-lock.txt
+!pyproject.toml
+!uv.lock
 !app/
 !app/**
 !web/

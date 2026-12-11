@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import os
+from app.settings import env_text
 import re
 import time
 from pathlib import Path
@@ -121,7 +121,7 @@ class RelationReviewStore:
 
     @classmethod
     def from_env(cls) -> RelationReviewStore:
-        if not os.getenv("ETHNOMED_AUDIT_DATABASE_URL", "").strip():
+        if not env_text("ETHNOMED_AUDIT_DATABASE_URL", "").strip():
             raise AuditUnavailable("relation review requires ETHNOMED_AUDIT_DATABASE_URL")
         return cls(AuditStore.from_env())
 

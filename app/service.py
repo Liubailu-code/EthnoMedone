@@ -1,7 +1,7 @@
 """Single online read path. SQLite is available only as an explicit historical baseline."""
 import base64
 import json
-import os
+from app.settings import Settings
 from contextlib import contextmanager
 from contextvars import ContextVar
 from app import graph, evidence, entity_resolution, repository, retrieval
@@ -12,7 +12,7 @@ _snapshot_kind=ContextVar('snapshot_kind',default=None)
 
 
 def backend():
-    value=os.getenv('ETHNOMED_BACKEND','neo4j')
+    value=Settings.from_env().backend
     if value not in ('neo4j','sqlite-baseline'):raise ValueError('Unknown ETHNOMED_BACKEND')
     return value
 

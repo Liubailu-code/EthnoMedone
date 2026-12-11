@@ -158,6 +158,44 @@ services:
       timeout: 5s
       retries: 30
 
+  report-api:
+    profiles: [full]
+    build: &report-build
+      context: .
+      args:
+        ETHNOMED_EXTRAS: worker observability
+    depends_on:
+      postgres:
+        condition: service_healthy
+      neo4j:
+        condition: service_healthy
+    environment: &report-env
+      ETHNOMED_BACKEND: neo4j
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-course-ci-synthetic-only}
+      ETHNOMED_AUDIT_DATABASE_URL: postgresql://ethnomed:${POSTGRES_PASSWORD:-ethnomed-local-only}@postgres:5432/ethnomed
+      ETHNOMED_REPORT_ENGINE: langgraph
+      ETHNOMED_REQUIRE_WRITE_AUTH: '1'
+      ETHNOMED_OPERATOR_TOKEN: ${ETHNOMED_OPERATOR_TOKEN:-}
+      ETHNOMED_OPERATOR_NAME: ${ETHNOMED_OPERATOR_NAME:-operator}
+      ETHNOMED_TELEMETRY_ENABLED: ${ETHNOMED_TELEMETRY_ENABLED:-0}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_TRACES_HEADERS: ${OTEL_EXPORTER_OTLP_TRACES_HEADERS:-}
+    ports: ["127.0.0.1:18868:8000"]
+    command: ["python", "scripts/container_demo.py"]
+
+  report-worker:
+    profiles: [full]
+    build: *report-build
+    depends_on:
+      report-api:
+        condition: service_healthy
+    environment: *report-env
+    command: ["python", "scripts/run_report_worker.py"]
+    healthcheck:
+      disable: true
+    stop_grace_period: 90s
+
 volumes:
   ethnomed-postgres:
   ethnomed-neo4j:

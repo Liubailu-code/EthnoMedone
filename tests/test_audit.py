@@ -12,12 +12,15 @@ from app.workflows import IngestionWorkflow, ResearchReportWorkflow, WorkflowCon
 
 def test_research_refusal_persists_summary_in_configured_backend(store_factory, monkeypatch):
     from fastapi.testclient import TestClient
+    from app.access import ResearchLimiter
     from app import main
 
     store = store_factory()
-    monkeypatch.setattr(main, "audit_store", store)
+    monkeypatch.setattr(main.app.state, "audit_store", store, raising=False)
+    monkeypatch.setattr(main.app.state, "research_agent", main.InteractiveResearchAgent(), raising=False)
+    monkeypatch.setattr(main.app.state, "research_limiter", ResearchLimiter(), raising=False)
     query = "What dosage should I take? private-research-marker"
-    client = TestClient(main.app)
+    client = TestClient(main.app, client=("127.0.0.1", 50000))
     result = client.post("/api/research", json={"question": query, "mode": "llm"}).json()
     row = store.get_run(result["run_id"])
     assert row["status"] == "refused" and row["workflow"] == "interactive_research"
@@ -215,8 +218,8 @@ def test_report_api_requires_current_hash_and_checks_approval_row(store_factory,
 
     store = store_factory()
     workflow = ResearchReportWorkflow(store)
-    monkeypatch.setattr(main, "report_workflow", workflow)
-    client = TestClient(main.app)
+    monkeypatch.setattr(main.app.state, "report_workflow", workflow, raising=False)
+    client = TestClient(main.app, client=("127.0.0.1", 50000))
     request = {"question": "Research evidence", "subjects": ["HA"], "operation_key": "report-demo"}
     run_id = client.post("/api/workflows/reports", json=request).json()["run_id"]
     url = f"/api/workflows/reports/{run_id}"
@@ -246,8 +249,8 @@ def test_report_rejection_requires_reason_and_current_checkpoint(gate, tmp_path,
 
     store = AuditStore(tmp_path / "report-rejection.sqlite")
     workflow = ResearchReportWorkflow(store)
-    monkeypatch.setattr(main, "report_workflow", workflow)
-    client = TestClient(main.app)
+    monkeypatch.setattr(main.app.state, "report_workflow", workflow, raising=False)
+    client = TestClient(main.app, client=("127.0.0.1", 50000))
     run_id = workflow.start("Research evidence", subjects=["HA"])["run_id"]
     workflow.advance(run_id)
     scope = workflow.advance(run_id)
@@ -286,9 +289,9 @@ def test_report_worker_does_not_fall_back_to_sqlite(monkeypatch, tmp_path):
     from app import main
 
     store = AuditStore(tmp_path / "audit.sqlite")
-    monkeypatch.setattr(main, "report_workflow", ResearchReportWorkflow(store))
+    monkeypatch.setattr(main.app.state, "report_workflow", ResearchReportWorkflow(store), raising=False)
     monkeypatch.setenv("ETHNOMED_REPORT_ENGINE", "langgraph")
-    result = TestClient(main.app).post("/api/workflows/reports", json={
+    result = TestClient(main.app, client=("127.0.0.1", 50000)).post("/api/workflows/reports", json={
         "question": "Research evidence", "operation_key": "no-fallback",
     })
     assert result.status_code == 503
@@ -305,10 +308,10 @@ def test_langgraph_worker_recovers_and_respects_human_gates(store_factory, repor
         pytest.skip("LangGraph worker requires PostgreSQL")
     pytest.importorskip("langgraph.checkpoint.postgres")
     workflow = ResearchReportWorkflow(store)
-    monkeypatch.setattr(main, "audit_store", store)
-    monkeypatch.setattr(main, "report_workflow", workflow)
+    monkeypatch.setattr(main.app.state, "audit_store", store, raising=False)
+    monkeypatch.setattr(main.app.state, "report_workflow", workflow, raising=False)
     monkeypatch.setenv("ETHNOMED_REPORT_ENGINE", "langgraph")
-    client = TestClient(main.app)
+    client = TestClient(main.app, client=("127.0.0.1", 50000))
     workflow.start("Other research", operation_key="deterministic")
     result = client.post("/api/workflows/reports", json={
         "question": "Research evidence", "subjects": ["ambiguous"], "operation_key": "worker-test",
@@ -380,8 +383,8 @@ def test_llm_report_worker_requires_committed_consent_and_valid_selection(store_
         pytest.skip("LangGraph worker requires PostgreSQL")
     pytest.importorskip("langgraph.checkpoint.postgres")
     workflow = ResearchReportWorkflow(store)
-    monkeypatch.setattr(main, "audit_store", store)
-    monkeypatch.setattr(main, "report_workflow", workflow)
+    monkeypatch.setattr(main.app.state, "audit_store", store, raising=False)
+    monkeypatch.setattr(main.app.state, "report_workflow", workflow, raising=False)
     for key, value in {"ETHNOMED_REPORT_ENGINE": "langgraph", "ETHNOMED_TEXT_RETRIEVAL": "1",
                        "LLM_BASE_URL": "https://fixture.invalid/v1", "LLM_MODEL": "fixture-draft",
                        "LLM_API_KEY": "synthetic-draft-secret"}.items():
@@ -389,7 +392,7 @@ def test_llm_report_worker_requires_committed_consent_and_valid_selection(store_
     monkeypatch.delenv("ETHNOMED_REPORT_DRAFT_SHARING", raising=False)
     base = "/api/workflows/reports"
     body = {"question": "Research evidence", "subjects": ["H0000001"], "draft_mode": "llm", "include_reviewed_text": True}
-    client = TestClient(main.app)
+    client = TestClient(main.app, client=("127.0.0.1", 50000))
     assert not client.get(f"{base}/options").json()["llm_draft_enabled"]
     assert client.post(base, json=body).status_code == 503
     monkeypatch.setenv("ETHNOMED_REPORT_DRAFT_SHARING", "1")
@@ -650,9 +653,9 @@ def test_report_event_routes_use_configured_store(store_factory, monkeypatch, tm
     workflow = ResearchReportWorkflow(store)
     # Use a separate filename to model the normal PostgreSQL/local split.
     staging = IngestionWorkflow(AuditStore(tmp_path / "staging.sqlite"))
-    monkeypatch.setattr(main, "audit_store", store)
-    monkeypatch.setattr(main, "report_workflow", workflow)
-    monkeypatch.setattr(main, "ingestion_workflow", staging)
+    monkeypatch.setattr(main.app.state, "audit_store", store, raising=False)
+    monkeypatch.setattr(main.app.state, "report_workflow", workflow, raising=False)
+    monkeypatch.setattr(main.app.state, "ingestion_workflow", staging, raising=False)
 
     state = workflow.start("Report event fixture")
     run_id = state["run_id"]
@@ -661,7 +664,7 @@ def test_report_event_routes_use_configured_store(store_factory, monkeypatch, tm
     staging_run = staging.stage(source)["run_id"]
     assert store.get_run(staging_run) is None
 
-    client = TestClient(main.app)
+    client = TestClient(main.app, client=("127.0.0.1", 50000))
     assert client.get(f"/api/workflows/reports/{run_id}").json() == state
     assert client.get(f"/api/workflows/{run_id}/events").json()["events"][0]["type"] == "workflow_started"
     assert client.get(f"/api/workflows/{run_id}/events/stream?after=1&follow=false").text == ""
@@ -676,10 +679,10 @@ def test_report_stream_follows_until_cancel_and_reconnects(store_factory, monkey
 
     store = store_factory()
     workflow = ResearchReportWorkflow(store)
-    monkeypatch.setattr(main, "audit_store", store)
-    monkeypatch.setattr(main, "report_workflow", workflow)
-    monkeypatch.setattr(main, "_EVENT_POLL_SECONDS", 0.01)
-    monkeypatch.setattr(main, "_EVENT_WINDOW_SECONDS", 4)
+    monkeypatch.setattr(main.app.state, "audit_store", store, raising=False)
+    monkeypatch.setattr(main.app.state, "report_workflow", workflow, raising=False)
+    monkeypatch.setattr(main.reports, "_EVENT_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(main.reports, "_EVENT_WINDOW_SECONDS", 4)
     run_id = workflow.start("Research evidence")["run_id"]
     stream_url = f"/api/workflows/{run_id}/events/stream"
     report_url = f"/api/workflows/reports/{run_id}"
@@ -694,9 +697,9 @@ def test_report_stream_follows_until_cancel_and_reconnects(store_factory, monkey
     monkeypatch.setattr(store, "replay_events", observe)
     # The first replay is empty; the event below must arrive after the subscription starts.
     with ThreadPoolExecutor(max_workers=1) as pool:
-        result = pool.submit(TestClient(main.app).get, f"{stream_url}?after=0", headers={"Last-Event-ID": "1"})
+        result = pool.submit(TestClient(main.app, client=("127.0.0.1", 50000)).get, f"{stream_url}?after=0", headers={"Last-Event-ID": "1"})
         assert waiting.wait(3)
-        client = TestClient(main.app)
+        client = TestClient(main.app, client=("127.0.0.1", 50000))
         cancelled = client.post(f"{report_url}/cancel")
         assert cancelled.status_code == 200 and cancelled.json()["status"] == "cancelled"
         response = result.result(timeout=5)
@@ -715,14 +718,14 @@ def test_event_stream_drains_terminal_history_in_batches(store_factory, monkeypa
 
     store = store_factory()
     workflow = ResearchReportWorkflow(store)
-    monkeypatch.setattr(main, "audit_store", store)
-    monkeypatch.setattr(main, "report_workflow", workflow)
-    monkeypatch.setattr(main, "_EVENT_BATCH", 2)
+    monkeypatch.setattr(main.app.state, "audit_store", store, raising=False)
+    monkeypatch.setattr(main.app.state, "report_workflow", workflow, raising=False)
+    monkeypatch.setattr(main.reports, "_EVENT_BATCH", 2)
     run_id = workflow.start("Research evidence")["run_id"]
     for _ in range(4):
         store.append_event(run_id, "state_changed", {"status": "gathering"})
     workflow.cancel(run_id)
-    response = TestClient(main.app).get(f"/api/workflows/{run_id}/events/stream")
+    response = TestClient(main.app, client=("127.0.0.1", 50000)).get(f"/api/workflows/{run_id}/events/stream")
     assert [line for line in response.text.splitlines() if line.startswith("id:")] == [
         f"id: {sequence}" for sequence in range(1, 7)
     ]
@@ -799,3 +802,70 @@ def test_worker_stops_after_cancellation_during_tool(store_factory, report_tools
     assert state["tool_calls"] == 0
     with store._transaction() as db:
         assert store._execute(db, "SELECT count(*) AS count FROM tool_audit WHERE run_id=?", (run_id,)).fetchone()["count"] == 0
+
+
+
+def test_report_history_and_operator_identity(store_factory, report_tools, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    store = store_factory()
+    with store._transaction(write=True) as db:
+        for index in range(3):
+            store._execute(db, "INSERT INTO workflow_runs (run_id, operation_key, workflow, status, state_json, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+                           (str(index) * 32, f"history-{index}", "research_report", "planning", '{"question":"Fixture"}', index, index))
+    monkeypatch.setattr(app.state, "audit_store", store, raising=False)
+    workflow = ResearchReportWorkflow(store)
+    monkeypatch.setattr(app.state, "report_workflow", workflow, raising=False)
+    client = TestClient(app, client=("192.0.2.10", 51000))
+    base = "/api/workflows/reports"
+    assert client.get(base).status_code == 403
+    monkeypatch.setenv("ETHNOMED_OPERATOR_TOKEN", "fixture-token")
+    monkeypatch.setenv("ETHNOMED_OPERATOR_NAME", "bound-reviewer")
+    headers = {"Authorization": "Bearer fixture-token"}
+    assert client.get(base).status_code == 401
+    first = client.get(base, params={"limit": 2}, headers=headers).json()
+    assert [row["run_id"] for row in first["items"]] == ["2" * 32, "1" * 32]
+    assert first["items"][0]["question_preview"] == "Fixture"
+    last = client.get(base, params={"before": first["next_before"]}, headers=headers).json()
+    assert [row["run_id"] for row in last["items"]] == ["0" * 32]
+    run = workflow.start("Research evidence", subjects=["HA"])["run_id"]
+    workflow.advance(run)
+    scope = workflow.advance(run)
+    response = client.post(f"{base}/{run}/scope-approval", headers=headers,
+                           json={"reviewer": "spoofed", "content_hash": scope["scope_hash"]})
+    assert response.status_code == 200, response.text
+    with store._transaction() as db:
+        record = store._execute(db, "SELECT reviewer FROM approvals WHERE run_id=? AND gate=?", (run, "scope")).fetchone()
+    assert record["reviewer"] == "bound-reviewer"
+    store.close()
+
+
+def test_postgres_notifies_only_after_event_commit(store_factory):
+    from app.postgres_events import PostgresListener
+
+    from contextlib import closing
+
+    with closing(store_factory()) as store:
+        if store.backend != "postgresql":
+            pytest.skip("requires PostgreSQL")
+        ready, delivered = Event(), Event()
+        run_id = uuid4().hex
+
+        def wake(payload):
+            if not payload:
+                ready.set()
+            elif payload == run_id:
+                delivered.set()
+
+        listener = PostgresListener(store.require_postgres(), wake)
+        try:
+            assert ready.wait(5)
+            store.create_run(run_id=run_id, operation_key=run_id, workflow="test", state={"status": "started"})
+            with store._transaction(write=True) as db:
+                store._append_event(db, run_id, "test_event", {})
+                assert not delivered.is_set()
+            assert delivered.wait(3)
+            assert store.replay_events(run_id)[0]["type"] == "test_event"
+        finally:
+            listener.close()

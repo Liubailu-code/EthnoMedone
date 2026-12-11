@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f7f5f0">
+  <title>PDF 关系审核 | EthnoMed One</title>
+  <link rel="icon" href="/assets/logo.png">
+  <link rel="stylesheet" href="/theme.css">
+  <link rel="stylesheet" href="/animate.css">
+  <link rel="stylesheet" href="/pages.css">
+  <link rel="stylesheet" href="/reports.css">
+  <script type="module" src="/enhance.js"></script>
+  <script type="module" src="/relation-review.js"></script>
+</head>
+<body>
+  <!-- site-header -->
+  <main id="main" class="report-workspace shell">
+    <h1>PDF 关系审核</h1>
+    <p><a href="/sources.html">返回数据溯源</a></p>
+    <section class="report-section">
+      <form id="relation-search" class="report-form">
+        <label for="relation-namespace">来源命名空间</label>
+        <input id="relation-namespace" pattern="[a-z0-9][a-z0-9_\-]{0,79}" required spellcheck="false">
+        <label for="relation-status">审核状态</label>
+        <select id="relation-status">
+          <option value="pending">待审核</option><option value="accepted">已接受</option>
+          <option value="rejected">已拒绝</option><option value="withdrawn">已撤回</option>
+          <option value="all">全部</option>
+        </select>
+        <button class="button primary" type="submit">查找候选</button>
+      </form>
+      <p id="relation-message" role="status"></p>
+      <ul id="relation-queue" class="recent-report-list"></ul>
+      <button id="relation-next" type="button" class="button secondary" hidden>下一页</button>
+    </section>
+    <section id="relation-detail" class="report-section" hidden aria-labelledby="relation-title">
+      <h2 id="relation-title">候选关系与审核记录</h2>
+      <dl id="relation-metadata" class="report-meta"></dl>
+      <ol id="relation-events"></ol>
+      <form id="relation-decision" class="report-form" hidden>
+        <p>请按原文定位核对 PDF 页面、实体归属和关系表述。</p>
+        <label for="relation-action">审核决定</label>
+        <select id="relation-action" required></select>
+        <label for="relation-reviewer">审核人</label>
+        <input id="relation-reviewer" required maxlength="120" autocomplete="off">
+        <label for="relation-reason">理由</label>
+        <textarea id="relation-reason" required maxlength="500" rows="3"></textarea>
+        <button class="button primary" type="submit">提交审核</button>
+      </form>
+    </section>
+  </main>
+  <!-- site-footer -->
+</body>
+</html>

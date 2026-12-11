@@ -26,9 +26,9 @@
 - **显式外发开关**：本地文本检索、问答模型共享、问题向量编码、外部重排与报告模型摘编分别由独立开关授权，默认全部关闭，异常时不静默回退。
 
 ### 3. 受控科研问答与可恢复报告工作流
-- **探索问答（`/api/research`）**：默认走离线确定性引擎；开启 LangGraph 联网模式后，支持多跳固定工具调用、步数/轮次/时间预算控制、工具参数纠错、有限次输出自修复回环，以及可选的逐字引文核验与独立 Evidence Judge。仅在 `auto` 模式且模型不可用时显式降级（`degraded: true`）。
+- **探索问答（`/api/research`）**：当前默认走离线确定性引擎，联网路径仍是待迁移的 LangGraph 实现。后续计划将在线问答迁移到 PydanticAI，保留多跳固定工具调用、预算控制、引文核验和独立 Evidence Judge。
 - **双审批报告工作流（`/api/workflows/reports`）**：覆盖实体消歧、图谱与已审核文本采集、内容哈希绑定的**范围审批**与**终审**双门禁、幂等 `operation_key`、实时 SSE 阶段推送（支持 `Last-Event-ID` 断点续传）、任务取消与草稿重试。
-- **后台持久化 Worker**：显式启用 PostgreSQL 与 `ETHNOMED_REPORT_ENGINE=langgraph` 后，独立 Worker 通过 LangGraph `PostgresSaver` 与审计账本协同推进任务，支持并发执行、瞬态错误指数退避与进程崩溃无重复提交恢复。
+- **后台持久化 Worker**：当前基线使用 PostgreSQL 与 LangGraph `PostgresSaver`。后续计划迁移到 Temporal Workflow 与 Activity，保留审计账本、双审批、取消、重试和断点续传契约。
 
 ### 4. 增量入库审核、只读 MCP 与可观测
 - **可控增量管线**：提供 JSON/Markdown 语义与标题切片、PubMed 限速断点采集、Docling PDF 文字层/表格暂存，以及基于 PostgreSQL 的命名空间隔离关系审核（`accept / reject / withdraw`）与两版增量发布撤回传播。
@@ -42,9 +42,9 @@
 ```mermaid
 flowchart LR
     Entry["Web 多页前端 / REST API / 只读 MCP"] --> GuardIn["输入护栏与预算控制"]
-    GuardIn --> Agent["探索问答 Agent<br/>(离线基线 / LangGraph)"]
+    GuardIn --> Agent["探索问答 Agent<br/>(离线基线 / 迁移至 PydanticAI)"]
     GuardIn --> Workflow["科研报告工作流<br/>(双审批 / SSE / 取消与重试)"]
-    Workflow <--> Worker["独立 Report Worker<br/>(LangGraph PostgresSaver)"]
+    Workflow <--> Worker["独立 Report Worker<br/>(迁移至 Temporal)"]
     Agent --> Tools["统一强 Schema 工具注册表<br/>(仅参数化白名单)"]
     Workflow --> Tools
     Tools --> Neo4j[("Neo4j 图谱<br/>Core / Evidence / Identity / Text")]
@@ -67,7 +67,7 @@ flowchart LR
 | --- | --- | --- |
 | **核心图谱、来源证据、身份解析与实体详情** | 已完成 | 真实 Neo4j 5.26 快照全量对账与回归已验证；支持 `ReadContext` 固定版本与 10 个独立功能页面 |
 | **确定性工具与离线性能** | 已完成 | 默认回归 `231 passed`（未开启可选外部集成库用例时），离线评估 `17/17`；真实快照 6 类离线负载 600 次 A/B 实测 P95 由 90.9 ms 降至 71.7 ms（`-21.1%`），见 [工具性能对照](docs/agent-tool-read-benchmark.md) |
-| **LangGraph 问答与报告后台 Worker** | 工程完成 | 已完成隔离 PostgreSQL 进程崩溃恢复矩阵、退避重试、取消、实时 SSE、并发 Worker 与单次自修复回环；真实外部 LLM 端到端效果待验收 |
+| **问答与报告后台 Worker** | 迁移前基线 | 当前 LangGraph 路径已完成合成恢复和 SSE 验证，PydanticAI 与 Temporal 迁移、真实外部 LLM 效果待验收 |
 | **图约束混合检索、重排与模型摘编** | 工程完成 | 已在隔离 Neo4j 合成图与小规模公开文本（24 题开发验证）跑通；大规模真实语料发布与正式 5 组消融待完成 |
 | **增量 PDF 暂存与关系冲突审核** | 合成闭环已验 | 已打通真实 Docling 文字层解析、PostgreSQL 关系审核与隔离 Neo4j 两版撤回传播；生产图增量发布与独立审核前端待做 |
 | **只读 MCP `stdio` 与 OTLP 可观测** | 本地已联调 | MCP SDK 1.30.0 `stdio` 14 个工具与切版回读已过合成验收；OTLP Protobuf 本机线协议已验，Docker Compose + Langfuse UI 联合健康验收待跑 |
@@ -99,13 +99,13 @@ python -m pip install -e ".[dev]"
 
 | Extra | 用途 |
 | --- | --- |
-| `.[research]` | 启用 `/api/research` 的 LangGraph 联网编排模式 |
+| `.[research]` | 迁移前启用 `/api/research` 的 LangGraph 联网编排模式 |
 | `.[postgres]` | 使用 PostgreSQL 存储报告账本、审批与事件流 |
-| `.[worker]` | 启用基于 LangGraph `PostgresSaver` 的独立报告 Worker |
+| `.[worker]` | 迁移前启用基于 LangGraph `PostgresSaver` 的独立报告 Worker |
 | `.[observability]` | 启用 OpenTelemetry OTLP/HTTP 脱敏遥测导出 |
 | `.[mcp]` | 启动本地只读 MCP `stdio` 服务 |
 | `.[ingest]` / `.[ingest-layout]` | 使用 Docling 解析 PDF 文字层 / 含版面权重 |
-| `.[industrial]` | 一次性安装 LangGraph + MCP + OTel API |
+| `.[industrial]` | 迁移前一次性安装 LangGraph + MCP + OTel API |
 
 ### 2. 五分钟跑通离线合成 Demo
 
@@ -243,7 +243,7 @@ python scripts/fetch_publications.py 'ethnobotany[Title] AND hasabstract' --retm
 
 ### 延伸文档
 
-- 实施总表与架构边界：[产品完整实现规划](docs/产品完整实现规划.md)、[Agent 与 Workflow 实施记录](docs/agent_workflow_implementation.md)、[详细升级路线](implementation_plan.md)
+- 实施总表与架构边界：[产品完整实现规划](docs/产品完整实现规划.md)、[后续实施计划](docs/后续实施计划_PydanticAI-Temporal.md)、[Agent 与 Workflow 实施记录](docs/agent_workflow_implementation.md)
 - 文本发布与混合检索：[文本发布与外发契约](docs/text-release.md)、[公开文本开发验证](docs/public-text-validation.md)
 - 容错、可观测与 MCP：[Worker 故障恢复矩阵](docs/report-worker-recovery.md)、[可观测性与研究审计](docs/observability.md)、[只读 MCP 接入说明](docs/mcp-stdio.md)
 - 增量入库与评测：[PDF 暂存说明](docs/pdf-staging.md)、[PDF 关系候选审核](docs/pdf-relation-review.md)、[合成两版发布复现](docs/synthetic-pdf-relation-release.md)、[正式保留集评测协议](docs/formal-evaluation.md)
@@ -261,7 +261,7 @@ python scripts/fetch_publications.py 'ethnobotany[Title] AND hasabstract' --retm
 ## 目录结构
 
 ```text
-app/       FastAPI 应用、Neo4j 读层与工具注册表、LangGraph Agent/Worker、护栏、审计与 MCP
+app/       FastAPI 应用、Neo4j 读层与工具注册表、迁移中的 Agent/Worker、护栏、审计与 MCP
 scripts/   合成演示生成、语料切片/采集/发布、报告 Worker、性能基准与评测脚本
 tests/     单元测试、双后端审计与故障恢复、合成图/MCP 集成回归
 web/       多页静态前端与视觉主题资源

@@ -1,6 +1,6 @@
 # Agent 与 Workflow 实施记录
 
-本文件对应 `implementation_plan.md` 的 Agent/Flow 主线，记录当前可复现的代码边界。数据快照、原始书籍、缓存、运行记录和报告输出均由 `.gitignore` 排除，仓库只保留流程代码与脱敏测试。
+本文件记录当前 Agent 与 Workflow 的可复现代码边界。后续迁移以[后续实施计划](后续实施计划_PydanticAI-Temporal.md)为准。数据快照、原始书籍、缓存、运行记录和报告输出均由 `.gitignore` 排除，仓库只保留流程代码与脱敏测试。
 
 ## 已实现
 

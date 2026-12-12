@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f7f5f0">
+  <title>本草探索 · EthnoMedOne</title>
+  <link rel="icon" href="/assets/logo.png">
+  <link rel="stylesheet" href="/theme.css">
+  <link rel="stylesheet" href="/animate.css">
+  <link rel="stylesheet" href="/graph.css">
+  <link rel="stylesheet" href="/evidence.css">
+  <link rel="stylesheet" href="/pages.css">
+  <script type="module" src="/enhance.js"></script>
+  <script type="module" src="/herbs.js"></script>
+</head>
+<body data-default-tab="compounds">
+  <a class="skip-link" href="#main">跳到主要内容</a>
+  <!-- site-header -->
+
+  <main id="main">
+    <section class="page-intro animate__animated animate__fadeIn animate__fast">
+      <div class="shell page-header-row">
+        <div>
+          <h1>本草探索</h1>
+          <p class="intro">搜索任意药材，在同一页面查看化学成分、关联图谱与靶点路径，随时点开依据溯源。</p>
+        </div>
+        <div class="page-status-wrap">
+          <span id="status" class="status-pill" role="status">正在连接数据…</span>
+          <a class="status-help-link" href="/sources.html">收录说明 ↗</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="shell graph-main">
+      <div class="workspace">
+        <section id="search" class="search-panel">
+          <h2>查找药材</h2>
+          <p class="panel-description">支持中文名、别名、拉丁学名或药材编号。</p>
+          <form id="search-form">
+            <label class="sr-only" for="query">药材名称或编号</label>
+            <div class="row">
+              <input id="query" maxlength="120" value="" placeholder="输入药材名，如 黄芩、黄连…" required autocomplete="off">
+              <button type="submit">搜索</button>
+            </div>
+          </form>
+          <div class="graph-quick">
+            <span>常用</span>
+            <button type="button" data-graph-query="黄芩">黄芩</button>
+            <button type="button" data-graph-query="黄连">黄连</button>
+            <button type="button" data-graph-query="甘草">甘草</button>
+          </div>
+          <div id="herbs" aria-live="polite">
+            <div class="graph-empty">
+              <span>❧</span>
+              <p>从检索一味药材开始</p>
+              <small>输入名称或点击上方常用示例。</small>
+            </div>
+          </div>
+        </section>
+
+        <section class="compounds-panel" id="explore-panel">
+          <div id="explore-empty" class="graph-empty">
+            <span>❧</span>
+            <p>请选择左侧药材</p>
+            <small>选定后可自由切换「化学成分」「关联图谱」与「靶点路径」。</small>
+          </div>
+
+          <div id="explore-content" hidden>
+            <div class="selected-herb-banner">
+              <div class="selected-herb-meta">
+                <h2 id="detail-title">药材</h2>
+                <p id="selected-herb-sub" class="selected-herb-sub"></p>
+              </div>
+              <div class="selected-herb-actions">
+                <a id="herb-profile-link" class="button secondary">完整档案 ↗</a>
+                <a id="herb-compare-link" class="button secondary">对比共同成分</a>
+              </div>
+            </div>
+
+            <div class="workspace-tabs" role="tablist" aria-label="药材关联视图">
+              <button id="tab-compounds" class="workspace-tab selected" type="button" role="tab" aria-selected="true" aria-controls="panel-compounds" data-view="compounds">化学成分 <span id="compounds-badge" class="tab-badge" hidden></span></button>
+              <button id="tab-graph" class="workspace-tab" type="button" role="tab" aria-selected="false" aria-controls="panel-graph" data-view="graph">关联图谱</button>
+              <button id="tab-paths" class="workspace-tab" type="button" role="tab" aria-selected="false" aria-controls="panel-paths" data-view="paths">靶点路径 <span id="paths-badge" class="tab-badge" hidden></span></button>
+            </div>
+
+            <div id="panel-compounds" role="tabpanel" aria-labelledby="tab-compounds">
+              <div id="compounds" aria-live="polite"></div>
+            </div>
+
+            <div id="panel-graph" role="tabpanel" aria-labelledby="tab-graph" hidden>
+              <form id="graph-options" class="filter-bar">
+                <label for="graph-source">来源筛选</label>
+                <div class="filter-controls">
+                  <input id="graph-source" maxlength="100" placeholder="按成分—靶点来源库筛选，如 ChEMBL，留空显示全部">
+                  <button id="local-graph-button" type="submit">刷新图谱</button>
+                </div>
+              </form>
+              <div id="local-graph" aria-live="polite"></div>
+            </div>
+
+            <div id="panel-paths" role="tabpanel" aria-labelledby="tab-paths" hidden>
+              <form id="paths-options" class="filter-bar">
+                <label for="paths-source">来源筛选</label>
+                <div class="filter-controls">
+                  <input id="paths-source" maxlength="100" placeholder="按来源数据库筛选，如 BindingDB，留空显示全部">
+                  <button id="paths-filter-button" type="submit">筛选路径</button>
+                </div>
+              </form>
+              <form id="target-summary-options" class="filter-bar">
+                <label for="target-activity">活性类型与阈值（可选）</label>
+                <div class="filter-controls">
+                  <input id="target-activity" maxlength="100" placeholder="如 IC50 或 Ki">
+                  <input id="target-threshold" type="number" min="0.000001" step="any" placeholder="精确值 ≤ nM">
+                  <button id="target-summary-button" type="submit">汇总靶点</button>
+                </div>
+              </form>
+              <div id="target-summary" aria-live="polite"></div>
+              <div id="related" aria-live="polite"></div>
+            </div>
+          </div>
+        </section>
+      </div>
+      <p id="error" role="alert" hidden></p>
+    </div>
+  </main>
+
+  <!-- site-footer -->
+</body>
+</html>

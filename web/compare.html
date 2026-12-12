@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f7f5f0">
+  <title>关联分析 · EthnoMedOne</title>
+  <link rel="icon" href="/assets/logo.png">
+  <link rel="stylesheet" href="/theme.css">
+  <link rel="stylesheet" href="/animate.css">
+  <link rel="stylesheet" href="/graph.css">
+  <link rel="stylesheet" href="/evidence.css">
+  <link rel="stylesheet" href="/pages.css">
+  <script type="module" src="/enhance.js"></script>
+  <script type="module" src="/compare.js"></script>
+</head>
+<body data-default-mode="compare">
+  <a class="skip-link" href="#main">跳到主要内容</a>
+  <!-- site-header -->
+
+  <main id="main">
+    <section class="page-intro animate__animated animate__fadeIn animate__fast">
+      <div class="shell page-header-row">
+        <div>
+          <h1>关联分析</h1>
+          <p class="intro">对比两味药材的共同化学成分，或根据已知靶点反向追溯相关成分与药材。</p>
+        </div>
+        <div class="page-status-wrap">
+          <span id="status" class="status-pill" role="status">正在连接数据…</span>
+          <a class="status-help-link" href="/sources.html">收录说明 ↗</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="shell graph-main narrow-page">
+      <div class="mode-tabs" role="tablist" aria-label="关联分析模式">
+        <button id="mode-compare" class="mode-tab selected" type="button" role="tab" aria-selected="true" aria-controls="panel-compare" data-mode="compare">药材共同成分</button>
+        <button id="mode-many" class="mode-tab" type="button" role="tab" aria-selected="false" aria-controls="panel-many" data-mode="many">多药求交</button>
+        <button id="mode-compound" class="mode-tab" type="button" role="tab" aria-selected="false" aria-controls="panel-compound" data-mode="compound">成分反查</button>
+        <button id="mode-reverse" class="mode-tab" type="button" role="tab" aria-selected="false" aria-controls="panel-reverse" data-mode="reverse">靶点反查本草</button>
+      </div>
+
+      <section id="panel-compare" class="compare" role="tabpanel" aria-labelledby="mode-compare">
+        <div class="compare-heading">
+          <div>
+            <h2>对比两味药材的共同成分</h2>
+            <p class="panel-description">输入药材中文名、别名或编号，查找两者共同收录的化学成分。</p>
+          </div>
+        </div>
+        <form id="compare-form">
+          <div class="pair">
+            <label>第一味药材
+              <input aria-describedby="first-help" id="first" value="黄芩" data-resolved-id="H0003668" data-resolved-name="黄芩" placeholder="输入药材名或编号" maxlength="120" required autocomplete="off">
+            </label>
+            <button id="swap-herbs" class="swap-btn" type="button" title="交换两味药材" aria-label="交换两味药材">⇄</button>
+            <label>第二味药材
+              <input aria-describedby="second-help" id="second" value="黄连" data-resolved-id="H0001115" data-resolved-name="黄连" placeholder="输入药材名或编号" maxlength="120" required autocomplete="off">
+            </label>
+            <button type="submit">开始对比 <span>↗</span></button>
+          </div>
+        </form>
+        <div id="compare-presets" class="preset-bar">
+          <span>快捷配伍</span>
+          <button type="button" class="preset-chip" data-pair="H0003668:黄芩|H0001115:黄连">黄芩 × 黄连</button>
+          <button type="button" class="preset-chip" data-pair="H0001882:人参|H0003799:黄芪">人参 × 黄芪</button>
+          <button type="button" class="preset-chip" data-pair="H0002463:当归|H0001779:川芎">当归 × 川芎</button>
+        </div>
+        <div class="comparison-candidates">
+          <div>
+            <p id="first-help" class="panel-description">已选：黄芩（H0003668）</p>
+            <div id="first-candidates"></div>
+          </div>
+          <div>
+            <p id="second-help" class="panel-description">已选：黄连（H0001115）</p>
+            <div id="second-candidates"></div>
+          </div>
+        </div>
+        <div id="comparison" aria-live="polite"></div>
+      </section>
+
+      <section id="panel-compound" class="compare" role="tabpanel" aria-labelledby="mode-compound" hidden>
+        <div class="compare-heading">
+          <div>
+            <h2>按成分反查药材</h2>
+            <p class="panel-description">输入化合物名称、CAS、InChIKey 或业务编号，查看当前版本收录的关联药材。</p>
+          </div>
+        </div>
+        <form id="compound-form">
+          <label for="compound-query">化合物名称或编号
+            <input id="compound-query" maxlength="300" required placeholder="如 C0000001、CAS 或化合物名称" autocomplete="off">
+          </label>
+          <button type="submit">开始反查 <span>↗</span></button>
+        </form>
+        <div id="compound-candidates"></div>
+        <div id="compound-result" aria-live="polite"></div>
+      </section>
+
+      <section id="panel-many" class="compare" role="tabpanel" aria-labelledby="mode-many" hidden>
+        <div class="compare-heading">
+          <div>
+            <h2>2–5 味药材共同成分</h2>
+            <p class="panel-description">每行填写一味药材，系统在固定发布版本内计算全部药材的共同成分。</p>
+          </div>
+        </div>
+        <form id="many-form">
+          <label for="many-herbs">药材列表</label>
+          <textarea id="many-herbs" rows="5" maxlength="1504" required placeholder="黄芩\n黄连\n甘草"></textarea>
+          <button type="submit">计算共同成分 <span>↗</span></button>
+        </form>
+        <div id="many-result" aria-live="polite"></div>
+      </section>
+
+      <section id="panel-reverse" role="tabpanel" aria-labelledby="mode-reverse" hidden>
+        <h2>由靶点反向查找药材与成分</h2>
+        <p class="panel-description">输入靶点基因符号、名称或编号，追踪作用于该靶点的化学成分及其所属药材。</p>
+        <form id="reverse-form">
+          <div class="reverse-grid">
+            <label for="target-query">靶点名称、基因或编号
+              <input id="target-query" maxlength="300" required placeholder="例如 PTGS2、TNF 或 T0563557" autocomplete="off">
+            </label>
+            <label for="target-source">来源数据库（选填）
+              <input id="target-source" maxlength="100" placeholder="如 ChEMBL，留空显示全部">
+            </label>
+            <button type="submit">开始反查 <span>↗</span></button>
+          </div>
+        </form>
+        <div id="reverse-presets" class="preset-bar">
+          <span>快捷示例</span>
+          <button type="button" class="preset-chip" data-target-example="T0563557">T0563557</button>
+          <button type="button" class="preset-chip" data-target-example="PTGS2">PTGS2</button>
+          <button type="button" class="preset-chip" data-target-example="TNF">TNF</button>
+        </div>
+        <div id="target-candidates"></div>
+        <div id="reverse-result" aria-live="polite">
+          <div class="graph-empty">
+            <span>↶</span>
+            <p>输入目标靶点，反向发现关联本草</p>
+            <small>支持基因符号、靶点全称或编号，点开结果可核查原始依据。</small>
+          </div>
+        </div>
+      </section>
+
+      <p id="error" role="alert" hidden></p>
+    </div>
+  </main>
+
+  <!-- site-footer -->
+</body>
+</html>

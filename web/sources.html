@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f7f5f0">
+  <title>数据溯源 · EthnoMedOne</title>
+  <link rel="icon" href="/assets/logo.png">
+  <link rel="stylesheet" href="/theme.css">
+  <link rel="stylesheet" href="/animate.css">
+  <link rel="stylesheet" href="/graph.css">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/evidence.css">
+  <link rel="stylesheet" href="/pages.css">
+  <script type="module" src="/enhance.js"></script>
+  <script type="module" src="/sources.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到主要内容</a>
+  <!-- site-header -->
+
+  <main id="main">
+    <section class="page-intro animate__animated animate__fadeIn animate__fast">
+      <div class="shell page-header-row">
+        <div>
+          <h1>数据溯源与收录说明</h1>
+          <p class="intro">了解平台数据覆盖范围、实体匹配原则，并按关系编号随时查验任意关联的原始出处。</p>
+        </div>
+        <div class="page-status-wrap">
+          <span id="status" class="status-pill" role="status">正在连接数据…</span>
+        </div>
+      </div>
+    </section>
+
+    <div class="shell graph-main narrow-page">
+      <section class="data-overview-section">
+        <h2>当前版本收录规模</h2>
+        <p class="panel-description">平台所有检索、图谱、对比与问答页面均读取同一已发布图谱版本，保证数据口径一致。</p>
+        <div id="counts" class="counts" aria-live="polite"></div>
+      </section>
+
+      <section class="source-lookup-section">
+        <h2>关系出处查验</h2>
+        <p class="panel-description">在探索页面点击「查看依据」会自动弹出侧边抽屉；也可以在这里输入关系编号独立查验完整来源。</p>
+        <form id="source-form">
+          <label for="relation-input">关系编号</label>
+          <div class="row">
+            <input id="relation-input" maxlength="120" required placeholder="输入 hc:… 或 ct:… 格式的关系编号" autocomplete="off">
+            <button type="submit">查询出处</button>
+          </div>
+        </form>
+        <button id="source-example" type="button" class="example-source">试试查看：黄芩的一条成分来源 ↗</button>
+      </section>
+
+      <section id="evidence-panel" hidden>
+        <h2>来源查验结果</h2>
+        <div id="evidence" aria-live="polite"></div>
+      </section>
+
+      <section class="source-lookup-section" aria-labelledby="stage-title">
+        <h2 id="stage-title">暂存本地研究资料</h2>
+        <p class="panel-description">输入配置的语料目录内相对路径，系统会切片并进入待审核队列。发布仍需审核与显式发布流程。</p>
+        <form id="stage-form">
+          <label for="stage-path">语料相对路径</label>
+          <div class="row">
+            <input id="stage-path" maxlength="500" required placeholder="例如 pubmed/abstracts.json">
+            <button type="submit">开始暂存</button>
+          </div>
+        </form>
+        <div id="stage-result" class="panel-description" role="status"></div>
+      </section>
+
+      <p id="error" role="alert" hidden></p>
+    </div>
+
+    <section id="method" class="method-section shell" aria-labelledby="method-title">
+      <div class="section-heading">
+        <p class="eyebrow">DATA METHODOLOGY</p>
+        <h2 id="method-title">溯源与口径说明</h2>
+        <p>清晰界定数据来源与科学边界，让每条线索都经得起复核。</p>
+      </div>
+      <div class="method-cards">
+        <article data-reveal="fadeInUp" data-reveal-delay="1">
+          <span class="method-number">壹</span>
+          <h3>实体身份对齐</h3>
+          <p>保留各来源库的原始编号与匹配方式。成分的 A/B/C 身份等级仅用于说明分子结构对齐可靠度，不代表药效强弱或临床证据等级。</p>
+        </article>
+        <article data-reveal="fadeInUp" data-reveal-delay="2">
+          <span class="method-number">贰</span>
+          <h3>保留原始出处</h3>
+          <p>药材—成分关系可定位至原始导入记录与出处库；成分—靶点关系保留来源库聚合活性数据，不臆造单次独立实验结论。</p>
+        </article>
+        <article data-reveal="fadeInUp" data-reveal-delay="3">
+          <span class="method-number">叁</span>
+          <h3>版本锁定可复核</h3>
+          <p>每次查询自动绑定当前数据发布版本，支持一键核验原始记录。未收录内容保持留白，正式研究结论请进一步核对原始文献。</p>
+        </article>
+      </div>
+      <p><a href="/relation-review.html">PDF 关系审核</a></p>
+    </section>
+  </main>
+
+  <!-- site-footer -->
+</body>
+</html>

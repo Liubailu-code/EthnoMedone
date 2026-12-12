@@ -1,0 +1,37 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+.env
+.env.*
+!.env.example
+runtime/
+deliverables/
+data/*.sqlite
+data/*.sqlite-*
+data/private/
+*.log
+.DS_Store
+
+data/synthetic-demo/
+
+# Local/private source material and generated corpus artifacts. The repository
+# contains ingestion code and fixtures only; never commit the source corpus.
+data/
+data/rawdata/
+data/cache/
+data/embeddings/
+data/ingest-staging/
+runtime/
+reports/
+*.sqlite
+*.sqlite-*
+
+# Local Docker and editor state
+.env.local
+.docker-data/
+.idea/
+.vscode/
+.git-work/
+.tmp/
+*.egg-info/

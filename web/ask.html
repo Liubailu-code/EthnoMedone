@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f7f5f0">
+  <title>证据问答 · EthnoMedOne</title>
+  <link rel="icon" href="/assets/logo.png">
+  <link rel="stylesheet" href="/theme.css">
+  <link rel="stylesheet" href="/animate.css">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/pages.css">
+  <script type="module" src="/enhance.js"></script>
+  <script type="module" src="/ask.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到主要内容</a>
+  <!-- site-header -->
+
+  <main id="main">
+    <section class="page-intro animate__animated animate__fadeIn animate__fast">
+      <div class="shell page-header-row">
+        <div>
+          <h1>证据问答</h1>
+          <p class="intro">直接用自然语言提出研究问题，系统将检索图谱记录并附上可核验的引用依据。</p>
+        </div>
+        <div class="page-status-wrap">
+          <span id="demo-scope-note" class="status-pill" role="status">正在连接数据…</span>
+          <a class="status-help-link" href="/reports.html">需要完整调研报告？前往科研报告 ↗</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="shell ask-main">
+      <section id="assistant" class="panel assistant-panel" aria-labelledby="assistant-title">
+        <div class="panel-heading">
+          <div>
+            <h2 id="assistant-title">提出研究问题</h2>
+          </div>
+          <span class="assistant-symbol" aria-hidden="true">✳</span>
+        </div>
+
+        <div class="example-questions" aria-label="示例问题">
+          <button type="button" data-question="黄芩有哪些成分？">
+            <span>查成分</span>
+            黄芩有哪些化学成分？
+            <b>↗</b>
+          </button>
+          <button type="button" data-question="黄芩和黄连有哪些共同成分？">
+            <span>查配伍</span>
+            黄芩和黄连有哪些共同成分？
+            <b>↗</b>
+          </button>
+          <button type="button" data-question="解释 InChIKey 身份等级">
+            <span>懂规则</span>
+            如何理解成分身份匹配等级？
+            <b>↗</b>
+          </button>
+        </div>
+
+        <form id="ask-form">
+          <label class="sr-only" for="question-input">输入研究问题</label>
+          <textarea id="question-input" placeholder="输入你想了解的药材、成分、配伍或靶点问题（Ctrl + Enter 快速发送）…" rows="3" maxlength="1000" required></textarea>
+          <div class="composer-footer">
+            <label class="mode-select">
+              <span class="status-dot"></span>
+              <select id="mode-select" aria-label="回答方式">
+                <option value="offline">图谱证据检索</option>
+                <option value="auto">自动模式（模型不可用时降级离线）</option>
+                <option value="llm" disabled>模型辅助整理 · 未配置</option>
+              </select>
+            </label>
+            <button id="ask-button" class="button primary" type="submit">获取回答 <span>↗</span></button>
+          </div>
+        </form>
+        <p class="assistant-footnote">提示：结果仅反映数据库已收录的关联线索，不代表临床疗效，亦不替代专业诊疗或用药建议。</p>
+      </section>
+
+      <section id="answer-panel" class="panel answer-panel" hidden aria-labelledby="answer-title" aria-live="polite">
+        <div class="panel-heading">
+          <div>
+            <h2 id="answer-title">查询结果</h2>
+          </div>
+          <span id="answer-badge" class="outline-tag"></span>
+        </div>
+        <div id="answer-question" class="answer-question"></div>
+        <div id="answer-loading" class="answer-loading" hidden>
+          <span class="loading-spinner"></span>
+          <div>
+            <strong>正在检索相关依据</strong>
+            <p>匹配实体记录并整理可核验的引用来源…</p>
+          </div>
+        </div>
+        <div id="answer-content"></div>
+        <div id="answer-meta" class="answer-meta"></div>
+        <div id="answer-signals" class="answer-limitations" hidden></div>
+
+        <div class="answer-tabs" role="tablist" aria-label="结果明细">
+          <button id="tab-evidence" class="answer-tab selected" role="tab" aria-selected="true" aria-controls="evidence-content" data-tab="evidence">引用依据 <span id="citation-count">0</span></button>
+          <button id="tab-trace" class="answer-tab" role="tab" aria-selected="false" aria-controls="trace-content" data-tab="trace">查询步骤 <span id="trace-count">0</span></button>
+        </div>
+        <div id="evidence-content" class="tab-content" role="tabpanel" aria-labelledby="tab-evidence"></div>
+        <div id="trace-content" class="tab-content" role="tabpanel" aria-labelledby="tab-trace" hidden></div>
+        <div id="answer-limitations" class="answer-limitations" hidden></div>
+      </section>
+    </div>
+    <div id="toast" class="toast" role="status" hidden></div>
+  </main>
+
+  <!-- site-footer -->
+</body>
+</html>

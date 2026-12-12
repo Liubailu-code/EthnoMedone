@@ -1,0 +1,884 @@
+/*
+ * Herbs, Knowledge Graph, Compare, Reverse, and Sources Workspace Styles
+ */
+.graph-intro {
+  border-bottom: 1px solid var(--border-subtle);
+  background:
+    linear-gradient(110deg, rgba(247, 243, 234, 0.96), rgba(238, 230, 215, 0.86)),
+    url('/assets/nav.webp') center / cover;
+  padding: 28px 0 34px;
+}
+
+.graph-intro-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 30px;
+}
+
+.breadcrumbs {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font: 12px / 1.5 var(--sans);
+  color: var(--muted);
+  margin-bottom: 18px;
+}
+
+.breadcrumbs a:hover {
+  color: var(--brand);
+}
+
+.graph-intro h1 {
+  font-size: 32px;
+  letter-spacing: 2px;
+  font-weight: 500;
+  color: #5a4232;
+  margin-top: 10px;
+  line-height: 1.5;
+}
+
+.graph-intro .intro {
+  font-size: 14px;
+  color: var(--muted);
+  margin-top: 10px;
+}
+
+.graph-motif {
+  width: 275px;
+  flex: none;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 19px;
+  flex-wrap: wrap;
+  color: var(--gold-deep);
+  border-left: 1px solid var(--border-subtle);
+  padding: 20px;
+}
+
+.graph-motif > span {
+  writing-mode: vertical-rl;
+  font-size: 27px;
+  letter-spacing: 8px;
+}
+
+.graph-motif > i {
+  font-size: 25px;
+  font-style: normal;
+  color: #bbab8e;
+}
+
+.graph-motif small {
+  font: 10px var(--sans);
+  letter-spacing: 1.7px;
+  width: 100%;
+  text-align: center;
+  margin-top: 7px;
+}
+
+/* ===== Status Bar (legacy fallback; primary status uses .status-pill in pages.css) ===== */
+.graph-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 22px 0 18px;
+  padding: 10px 16px;
+  background: rgba(255, 253, 249, 0.72);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  font-size: 13px;
+  color: var(--ink-soft);
+  gap: 15px;
+}
+
+.graph-status-row a {
+  color: var(--brand);
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.graph-status-row a:hover {
+  color: var(--brand-dark);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+/* ===== Counts Summary Band ===== */
+.counts {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-xs);
+  padding: 18px 0;
+}
+
+.count {
+  border-right: 1px solid var(--border-subtle);
+  padding: 0 18px;
+  min-width: 0;
+}
+
+.count:last-child {
+  border-right: 0;
+}
+
+.count > span {
+  font-size: 12px;
+  color: var(--muted);
+  display: block;
+}
+
+.count strong {
+  display: block;
+  font-size: 23px;
+  color: var(--gold-deep);
+  font-weight: 600;
+  margin-top: 4px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.data-note {
+  margin-top: 18px;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.85;
+}
+
+.data-note summary {
+  cursor: pointer;
+  color: var(--gold-deep);
+  font-weight: 500;
+  width: fit-content;
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 253, 249, 0.7);
+  border: 1px solid var(--border-subtle);
+}
+
+.data-note summary:hover {
+  color: var(--brand);
+  border-color: var(--border-default);
+}
+
+.data-note p {
+  margin-top: 10px;
+  max-width: 1000px;
+}
+
+/* ===== Workspace Grid & Cards ===== */
+.workspace-nav {
+  display: flex;
+  gap: 32px;
+  border-bottom: 1px solid var(--border-subtle);
+  margin: 27px 0 22px;
+  padding-bottom: 14px;
+  font-size: 14px;
+  color: var(--ink-soft);
+}
+
+.workspace {
+  display: grid;
+  grid-template-columns: 336px minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+
+.graph-main section {
+  padding: 28px;
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  min-width: 0;
+}
+
+.panel-label {
+  font: 600 11px / 1.6 var(--sans);
+  letter-spacing: 2px;
+  color: var(--gold-deep);
+  margin-bottom: 4px;
+}
+
+.graph-main h2 {
+  font-size: 23px;
+  letter-spacing: 0.6px;
+  font-weight: 500;
+  color: var(--ink);
+  margin: 0;
+}
+
+.panel-description {
+  color: var(--muted);
+  font-size: 13px;
+  margin-top: 10px;
+  line-height: 1.85;
+}
+
+/* ===== Search & Inline Form Row ===== */
+.search-panel form {
+  margin-top: 20px;
+}
+
+.search-panel label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-soft);
+  display: block;
+}
+
+.row {
+  display: flex;
+  gap: 0;
+  align-items: stretch;
+  margin-top: 8px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  overflow: hidden;
+  transition:
+    border-color var(--t-fast) var(--ease-out),
+    box-shadow var(--t-fast) var(--ease-out);
+}
+
+.row:focus-within {
+  border-color: var(--gold);
+  box-shadow: 0 0 0 4px var(--ring);
+}
+
+.row input {
+  min-width: 0;
+  flex: 1;
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  padding: 11px 12px;
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.row input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.graph-main button {
+  border: 1px solid var(--brand);
+  border-radius: var(--radius-sm);
+  background: linear-gradient(180deg, #96544d 0%, var(--brand) 100%);
+  color: #fffdf9;
+  padding: 10px 18px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.row button {
+  border: 0;
+  border-radius: 0;
+  white-space: nowrap;
+}
+
+.graph-main button:hover:not(:disabled) {
+  background: linear-gradient(180deg, var(--brand) 0%, var(--brand-dark) 100%);
+}
+
+/* Quick suggestion pills */
+.graph-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.graph-quick button {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-pill);
+  padding: 3px 11px;
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.graph-quick button:hover:not(:disabled) {
+  background: var(--brand-soft);
+  border-color: rgba(140, 76, 70, 0.36);
+  color: var(--brand);
+}
+
+/* ===== Empty States ===== */
+.graph-empty {
+  text-align: center;
+  padding: 44px 16px 34px;
+  color: var(--muted);
+  background: radial-gradient(circle at 50% 40%, rgba(168, 147, 104, 0.07), transparent 70%);
+  border-radius: var(--radius-md);
+  margin-top: 14px;
+}
+
+.graph-empty > span {
+  display: block;
+  color: rgba(168, 147, 104, 0.72);
+  font-size: 38px;
+  line-height: 1.4;
+}
+
+.graph-empty p {
+  font-size: 14px;
+  color: var(--ink-soft);
+  margin-top: 10px;
+}
+
+.graph-empty small {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 6px;
+}
+
+.compounds-panel .graph-empty {
+  padding: 64px 16px 52px;
+}
+
+/* ===== Herb Picker List ===== */
+#herbs {
+  margin-top: 16px;
+}
+
+#herbs .herb {
+  display: block;
+  text-align: left;
+  width: 100%;
+  padding: 13px 15px;
+  background: var(--surface-subtle);
+  color: var(--ink);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  margin-top: 10px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  box-shadow: var(--shadow-xs);
+}
+
+#herbs .herb small {
+  display: block;
+  font: 400 12px / 1.6 var(--sans);
+  color: var(--muted);
+  margin-top: 4px;
+}
+
+#herbs .herb:hover {
+  border-color: var(--gold);
+  background: var(--surface);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-sm);
+}
+
+#herbs .herb.selected {
+  border-color: var(--brand);
+  background: linear-gradient(135deg, #fdf8f4 0%, #f6ece7 100%);
+  color: var(--brand-dark);
+  box-shadow: 0 0 0 3px var(--ring-brand);
+}
+
+/* ===== Crisp Editorial Data Tables ===== */
+.table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 16px 0 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.75;
+  text-align: left;
+}
+
+th {
+  padding: 12px 14px;
+  background: var(--surface-muted);
+  color: var(--ink-soft);
+  font: 600 12px / 1.5 var(--sans);
+  letter-spacing: 0.3px;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--border-default);
+}
+
+td {
+  padding: 12px 14px;
+  border-bottom: 1px solid rgba(222, 216, 205, 0.72);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+tbody tr {
+  transition: background-color var(--t-fast) var(--ease-out);
+}
+
+tbody tr:nth-child(2n) {
+  background: rgba(250, 247, 241, 0.65);
+}
+
+tbody tr:hover {
+  background: rgba(168, 147, 104, 0.11);
+}
+
+tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+td:nth-child(2) {
+  font-family: var(--sans);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.table-wrap th:first-child {
+  min-width: 150px;
+}
+
+.table-wrap th:last-child {
+  min-width: 88px;
+}
+
+.graph-main .compound-link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--brand);
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: rgba(140, 76, 70, 0.36);
+  text-underline-offset: 4px;
+  text-align: left;
+  line-height: 1.75;
+}
+
+.graph-main .compound-link:hover {
+  color: var(--brand-dark);
+  background: none;
+  text-decoration-color: var(--brand-dark);
+}
+
+#compounds tbody td:first-child {
+  max-width: 280px;
+  min-width: 150px;
+}
+
+#compounds tbody td:nth-child(3) {
+  font: 12px / 1.8 var(--sans);
+  color: var(--ink-soft);
+  max-width: 170px;
+}
+
+.panel-actions {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 18px;
+}
+
+.panel-actions button {
+  font-size: 13px;
+}
+
+.panel-actions #more {
+  background: var(--surface);
+  color: var(--brand);
+  border-color: rgba(140, 76, 70, 0.38);
+}
+
+.panel-actions #more:hover:not(:disabled) {
+  background: var(--brand-soft);
+  border-color: var(--brand);
+}
+
+/* ===== Compare Section ===== */
+.compare {
+  margin-top: 24px;
+}
+
+.compare-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 24px;
+}
+
+.compare-heading > p {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.pair {
+  display: flex;
+  gap: 18px;
+  align-items: end;
+  margin: 24px 0 8px;
+}
+
+.pair label {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-soft);
+}
+
+.pair input {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  padding: 11px 14px;
+  background: var(--surface);
+  color: var(--ink);
+  margin-top: 8px;
+  font-size: 14px;
+}
+
+.pair input:hover {
+  border-color: var(--border-strong);
+}
+
+.pair .compare-symbol {
+  font: 28px / 1.4 var(--serif);
+  color: var(--gold);
+  padding-bottom: 6px;
+}
+
+.pair button {
+  height: 46px;
+  min-width: 156px;
+  padding-inline: 22px;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+.pair button span {
+  margin-left: 0;
+  transition: transform var(--t-fast) var(--ease-out);
+}
+
+.pair button:hover:not(:disabled) span {
+  transform: translate(3px, -2px);
+}
+
+#comparison > p:first-child {
+  padding: 15px 18px;
+  background: linear-gradient(90deg, #f6efe2 0%, #faf6ed 100%);
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--gold);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 500;
+  margin-top: 22px;
+}
+
+#related-panel,
+#evidence-panel {
+  margin-top: 24px;
+}
+
+#related-panel h2,
+#evidence-panel h2 {
+  margin-bottom: 14px;
+}
+
+#related > p:not(.version),
+#evidence > p:not(.version) {
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.9;
+  margin-bottom: 14px;
+}
+
+#related-panel table {
+  font-size: 13px;
+}
+
+#related-panel .table-wrap {
+  max-height: 620px;
+  overflow: auto;
+}
+
+#error {
+  margin-top: 20px;
+}
+
+#evidence {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+}
+
+#evidence > p {
+  grid-column: 1 / -1;
+  margin-bottom: 0;
+}
+
+/* ===== Local SVG Knowledge Graph Canvas ===== */
+.graph-canvas {
+  max-height: 640px;
+  overflow: auto;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background:
+    radial-gradient(circle at 20% 20%, rgba(168, 147, 104, 0.08), transparent 50%),
+    #faf8f3;
+  box-shadow: inset 0 2px 10px rgba(51, 44, 39, 0.04);
+  margin-top: 12px;
+}
+
+.graph-canvas svg {
+  display: block;
+  max-width: none;
+}
+
+.graph-canvas [role='button'] {
+  cursor: pointer;
+}
+
+.graph-canvas .graph-edge {
+  transition: stroke-opacity var(--t-fast) var(--ease-out), stroke-width var(--t-fast) var(--ease-out), stroke var(--t-fast) var(--ease-out);
+}
+
+.graph-canvas .graph-edge:hover,
+.graph-canvas .graph-edge:focus {
+  stroke: var(--brand);
+  stroke-opacity: 0.92;
+  stroke-width: 3.4;
+  outline: none;
+}
+
+.graph-canvas .graph-node {
+  transition: opacity var(--t-fast) var(--ease-out);
+}
+
+.graph-canvas .graph-node circle.node-halo {
+  transition: r var(--t-fast) var(--ease-out), fill-opacity var(--t-fast) var(--ease-out);
+}
+
+.graph-canvas .graph-node:hover circle.node-halo,
+.graph-canvas .graph-node:focus circle.node-halo {
+  fill-opacity: 0.28;
+}
+
+.graph-canvas [role='button']:focus {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.graph-meta-note {
+  font: 12px / 1.7 var(--sans);
+  color: var(--ink-soft);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  margin-top: 12px;
+}
+
+.graph-legend-note {
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: 10px;
+}
+
+.entity-link {
+  color: var(--brand);
+  text-decoration: underline;
+  text-decoration-color: rgba(140, 76, 70, 0.35);
+  text-underline-offset: 4px;
+}
+
+.entity-link:hover {
+  color: var(--brand-dark);
+  text-decoration-color: var(--brand-dark);
+}
+
+.herb-result {
+  min-width: 0;
+}
+
+.herb-result > .entity-link {
+  display: inline-block;
+  font-size: 12px;
+  margin: 7px 0 4px 4px;
+}
+
+#herb-detail-link {
+  margin-top: 12px;
+  font-size: 13px;
+}
+
+/* ===== Responsive ===== */
+@media (min-width: 1600px) {
+  .workspace {
+    grid-template-columns: 360px minmax(0, 1fr);
+  }
+  .graph-main section {
+    padding: 32px;
+  }
+  .graph-intro {
+    padding: 34px 0 40px;
+  }
+}
+
+@media (max-width: 1100px) {
+  .workspace {
+    grid-template-columns: 295px minmax(0, 1fr);
+    gap: 18px;
+  }
+  .graph-main section {
+    padding: 24px;
+  }
+  .count {
+    padding: 0 14px;
+  }
+  .count strong {
+    font-size: 21px;
+  }
+  .graph-intro h1 {
+    font-size: 28px;
+  }
+  .graph-motif {
+    width: 200px;
+  }
+  .compare-heading {
+    align-items: start;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .pair {
+    gap: 13px;
+  }
+  .pair button {
+    min-width: 140px;
+    padding-inline: 16px;
+  }
+}
+
+@media (max-width: 850px) {
+  .workspace {
+    grid-template-columns: 1fr;
+  }
+  .graph-motif {
+    display: none;
+  }
+  .counts {
+    grid-template-columns: repeat(3, 1fr);
+    row-gap: 20px;
+    padding: 18px 0;
+  }
+  .count:nth-child(3) {
+    border: 0;
+  }
+  #herbs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  #herbs .version,
+  #herbs .graph-empty {
+    grid-column: 1 / -1;
+  }
+  #herbs .herb {
+    margin: 0;
+  }
+  #evidence {
+    grid-template-columns: 1fr;
+  }
+  .compounds-panel .graph-empty {
+    padding: 34px 16px;
+  }
+  .pair {
+    flex-wrap: wrap;
+  }
+  .pair label {
+    min-width: 170px;
+  }
+}
+
+@media (max-width: 700px) {
+  .graph-intro {
+    padding: 22px 0 26px;
+  }
+  .breadcrumbs {
+    font-size: 11px;
+    margin-bottom: 14px;
+  }
+  .graph-intro h1 {
+    font-size: 24px;
+    letter-spacing: 1px;
+  }
+  .graph-status-row {
+    align-items: start;
+    margin: 18px 0 14px;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 14px;
+  }
+  .count {
+    padding-inline: 12px;
+  }
+  .count strong {
+    font-size: 19px;
+  }
+  .graph-main section {
+    padding: 20px 16px;
+  }
+  .graph-main h2 {
+    font-size: 20px;
+  }
+  #herbs {
+    grid-template-columns: 1fr;
+  }
+  .pair {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 12px;
+    margin-top: 18px;
+  }
+  .pair label {
+    min-width: 0;
+  }
+  .pair .compare-symbol {
+    display: none;
+  }
+  .pair button {
+    width: 100%;
+    margin-top: 4px;
+  }
+  th,
+  td {
+    padding: 10px 10px;
+  }
+  .graph-main table {
+    font-size: 12px;
+  }
+  #related-panel .table-wrap {
+    max-height: 500px;
+  }
+}

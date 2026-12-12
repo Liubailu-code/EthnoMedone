@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f7f5f0">
+  <title>实体档案 · EthnoMedOne</title>
+  <link rel="icon" href="/assets/logo.png">
+  <link rel="stylesheet" href="/theme.css">
+  <link rel="stylesheet" href="/animate.css">
+  <link rel="stylesheet" href="/evidence.css">
+  <link rel="stylesheet" href="/entity.css">
+  <link rel="stylesheet" href="/pages.css">
+  <script type="module" src="/enhance.js"></script>
+  <script type="module" src="/entity.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到主要内容</a>
+  <!-- site-header -->
+
+  <main id="main" class="shell entity-main">
+    <nav class="breadcrumbs" aria-label="当前位置">
+      <a href="/">首页</a>
+      <span>/</span>
+      <a id="entity-parent" href="/herbs.html">本草探索</a>
+      <span>/</span>
+      <span id="entity-kind">实体档案</span>
+    </nav>
+
+    <div id="loading" role="status">正在加载实体档案…</div>
+    <p id="error" class="error-message" role="alert" hidden></p>
+
+    <article id="entity" hidden>
+      <header class="entity-heading">
+        <div class="entity-head-top">
+          <span id="kind-label" class="entity-kind-badge"></span>
+          <span id="scope" class="entity-scope-badge"></span>
+        </div>
+        <h1 id="entity-name"></h1>
+        <p id="entity-id" class="entity-code"></p>
+        <div id="entity-highlights" class="entity-highlights" hidden></div>
+        <div id="actions" class="entity-actions"></div>
+      </header>
+
+      <section id="fields-section">
+        <h2>基本资料</h2>
+        <div id="field-groups" class="field-groups"></div>
+      </section>
+
+      <section id="relations-section">
+        <div class="entity-rel-head">
+          <h2 id="related-section-title">关联数据</h2>
+          <div id="entity-rel-tabs" class="workspace-tabs entity-inline-tabs" role="tablist" hidden>
+            <button id="rel-tab-primary" class="workspace-tab selected" type="button" role="tab" aria-selected="true" data-rel-tab="primary">关联药材</button>
+            <button id="rel-tab-targets" class="workspace-tab" type="button" role="tab" aria-selected="false" data-rel-tab="targets">关联靶点</button>
+          </div>
+        </div>
+        <div id="panel-rel-primary">
+          <p id="related-count" class="muted"></p>
+          <div id="related"></div>
+          <div class="table-more-row" id="more-wrap" hidden>
+            <button id="more" class="button secondary" type="button">加载更多记录</button>
+          </div>
+        </div>
+        <div id="panel-rel-targets" hidden>
+          <p id="targets-count" class="muted"></p>
+          <div id="targets"></div>
+          <div class="table-more-row" id="more-targets-wrap" hidden>
+            <button id="more-targets" class="button secondary" type="button">加载更多靶点</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="aliases-panel" hidden>
+        <h2>名称与别名</h2>
+        <p id="aliases-count" class="muted"></p>
+        <div id="aliases" class="alias-chips"></div>
+      </section>
+
+      <details id="identifiers-details" class="origin" hidden>
+        <summary id="identifiers-summary">外部数据库编号与映射</summary>
+        <div id="identifiers"></div>
+      </details>
+
+      <details class="origin">
+        <summary>数据版本与收录范围说明</summary>
+        <p id="limitation" class="origin-limitation"></p>
+        <dl id="origin" class="field-grid"></dl>
+      </details>
+    </article>
+  </main>
+
+  <!-- site-footer -->
+</body>
+</html>

@@ -1,0 +1,451 @@
+/*
+ * Research Reports Workspace & Review Pages
+ * Unified with EthnoMedOne elevated paper surfaces, visual stepper, and calm interactions.
+ */
+.report-workspace {
+  max-width: 1140px;
+  min-height: 58vh;
+  padding: 28px 0 8px;
+}
+
+.report-lead {
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.8;
+  margin-top: 8px;
+}
+
+.report-presets {
+  margin-top: 14px;
+  margin-bottom: 4px;
+}
+
+#recent-reports-wrap {
+  padding-bottom: 18px;
+  margin-bottom: 20px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.recent-report-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.recent-report-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+}
+
+.recent-report-item strong {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  line-height: 1.5;
+}
+
+.recent-report-item span {
+  font: 11px / 1.5 var(--sans);
+  color: var(--muted);
+}
+
+.recent-report-item:hover {
+  border-color: var(--brand);
+  background: var(--surface);
+}
+
+.report-heading {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding-bottom: 22px;
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 26px;
+}
+
+.report-heading h1 {
+  font-size: 32px;
+  line-height: 1.4;
+  color: #4f3a2c;
+  font-weight: 500;
+  letter-spacing: 0.8px;
+}
+
+.report-breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font: 12px / 1.5 var(--sans);
+  margin-bottom: 12px;
+  padding: 4px 12px;
+  background: rgba(255, 253, 249, 0.72);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-pill);
+}
+
+.report-breadcrumb a,
+.report-material-link {
+  color: var(--brand);
+  text-decoration: underline;
+  text-decoration-color: rgba(140, 76, 70, 0.36);
+  text-underline-offset: 3px;
+}
+
+.report-breadcrumb a:hover,
+.report-material-link:hover {
+  color: var(--brand-dark);
+  text-decoration-color: var(--brand-dark);
+}
+
+.report-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(270px, 340px);
+  gap: 28px;
+  align-items: start;
+}
+
+.report-layout > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.report-section {
+  padding: 26px 28px;
+  margin-bottom: 22px;
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+}
+
+.report-section:last-child {
+  margin-bottom: 0;
+}
+
+.report-section h2,
+.report-sidebar h2 {
+  font-size: 20px;
+  line-height: 1.45;
+  font-weight: 500;
+  color: var(--ink);
+  letter-spacing: 0.2px;
+}
+
+.report-sidebar h3,
+.report-material-subtitle {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ink-soft);
+  margin-top: 20px;
+}
+
+.report-sidebar {
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 24px 26px;
+  box-shadow: var(--shadow-xs);
+}
+
+.report-section-head,
+.report-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.report-actions {
+  justify-content: flex-start;
+  margin-top: 16px;
+}
+
+.report-actions:empty {
+  display: none;
+}
+
+.report-form {
+  display: grid;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.report-form label {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink-soft);
+}
+
+.report-form label .muted {
+  font-size: 12px;
+  font-weight: 400;
+  margin-inline-start: 6px;
+}
+
+.report-form :is(input, textarea, select) {
+  max-width: 100%;
+  width: 100%;
+  min-height: 44px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  padding: 10px 13px;
+  margin-bottom: 4px;
+}
+
+.report-form :is(input, textarea, select):hover {
+  border-color: var(--border-strong);
+}
+
+.report-form textarea {
+  resize: vertical;
+  line-height: 1.75;
+}
+
+.report-form .report-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 38px;
+  justify-self: start;
+  cursor: pointer;
+  padding: 4px 10px 4px 0;
+}
+
+.report-form .report-option input {
+  width: 17px;
+  height: 17px;
+  min-height: 0;
+  margin: 0;
+  accent-color: var(--brand);
+  cursor: pointer;
+}
+
+.report-form > .button {
+  justify-self: start;
+  margin-top: 6px;
+}
+
+.report-form .report-actions {
+  margin-top: 4px;
+}
+
+/* Status badges */
+.report-status {
+  align-self: flex-start;
+  font: 600 12px / 1.5 var(--sans);
+  color: #365242;
+  border: 1px solid rgba(108, 122, 93, 0.38);
+  background: #edf3ee;
+  padding: 4px 12px;
+  border-radius: var(--radius-pill);
+}
+
+.report-status[data-tone='review'] {
+  color: #6c4f24;
+  border-color: rgba(168, 147, 104, 0.55);
+  background: #f8efdc;
+}
+
+.report-status[data-tone='stop'] {
+  color: var(--brand-dark);
+  border-color: rgba(140, 76, 70, 0.36);
+  background: #faeae6;
+}
+
+/* Visual Stepper */
+.report-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  padding: 0;
+  list-style: none;
+  margin: 20px 0 0;
+}
+
+.report-steps li {
+  border-top: 3px solid var(--line);
+  padding: 8px 6px 4px;
+  font-size: 13px;
+  color: var(--muted);
+  border-radius: 0 0 var(--radius-xs) var(--radius-xs);
+  transition:
+    border-color var(--t-base) var(--ease-out),
+    color var(--t-base) var(--ease-out),
+    background-color var(--t-base) var(--ease-out);
+}
+
+.report-steps li[data-done] {
+  border-color: var(--green);
+  color: #365242;
+}
+
+.report-steps li[aria-current] {
+  border-color: var(--brand);
+  color: var(--brand-dark);
+  font-weight: 600;
+  background: var(--brand-soft);
+}
+
+.report-note,
+#report-error {
+  margin: 14px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.8;
+}
+
+#report-error {
+  color: var(--brand-dark);
+  margin: 0 0 18px;
+}
+
+.report-meta {
+  margin: 14px 0 0;
+  font: 13px / 1.7 var(--sans);
+}
+
+.report-meta dt {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.report-meta dd {
+  margin: 2px 0 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.report-events {
+  font-size: 13px;
+  margin: 10px 0 0;
+  padding-left: 18px;
+  color: var(--ink-soft);
+}
+
+.report-events li {
+  padding: 5px 0;
+}
+
+.report-events time {
+  display: block;
+  color: var(--muted);
+  font: 11px / 1.5 var(--sans);
+}
+
+.report-compact {
+  font-size: 12px;
+  padding: 6px 12px;
+  min-height: 32px;
+  border-radius: var(--radius-pill);
+}
+
+.report-candidate {
+  margin: 14px 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.report-candidate button {
+  margin: 8px 8px 0 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.report-evidence {
+  margin-top: 14px;
+  display: grid;
+  gap: 10px;
+}
+
+.report-evidence details {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  padding: 12px 15px;
+  font-size: 14px;
+  transition: border-color var(--t-fast) var(--ease-out);
+}
+
+.report-evidence details:hover {
+  border-color: var(--border-default);
+}
+
+.report-evidence summary {
+  cursor: pointer;
+  line-height: 1.65;
+  color: var(--brand-dark);
+  font-weight: 500;
+}
+
+.report-evidence details p {
+  margin: 10px 0;
+  color: var(--ink);
+  white-space: pre-wrap;
+  line-height: 1.85;
+}
+
+.report-review-material .report-meta {
+  margin-bottom: 10px;
+}
+
+.report-claims,
+.report-entities {
+  padding-left: 22px;
+  margin: 12px 0;
+  font-size: 15px;
+  line-height: 1.8;
+}
+
+.report-claims li,
+.report-entities li {
+  padding: 5px 0;
+}
+
+.report-results-link {
+  margin-inline-start: 8px;
+}
+
+.report-workspace :is(input, textarea, select, summary, button, a):focus-visible {
+  outline-offset: 2px;
+}
+
+@media (max-width: 820px) {
+  .report-workspace {
+    padding-top: 24px;
+  }
+  .report-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+  }
+  .report-section,
+  .report-sidebar {
+    padding: 20px 16px;
+  }
+  .report-heading h1 {
+    font-size: 25px;
+  }
+  .report-heading {
+    align-items: center;
+  }
+  .report-steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

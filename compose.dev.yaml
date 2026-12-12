@@ -1,0 +1,232 @@
+name: ethnomedone-dev
+
+services:
+  # The application-owned database. The local audit URL points here by default.
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ethnomed
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ethnomed-local-only}
+      POSTGRES_DB: ethnomed
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - ethnomed-postgres:/var/lib/postgresql/data
+      - ./scripts/postgres-init.sql:/docker-entrypoint-initdb.d/10-langfuse.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ethnomed -d ethnomed"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  # Langfuse v3 is opt-in. It has its own database and does not receive
+  # Neo4j/source-corpus volumes.
+  langfuse-web:
+    image: langfuse/langfuse:3.170.0
+    restart: unless-stopped
+    profiles: [full]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment: &langfuse-env
+      NEXTAUTH_URL: ${LANGFUSE_NEXTAUTH_URL:-http://127.0.0.1:3000}
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-local-development-secret-change-me}
+      SALT: ${LANGFUSE_SALT:-local-development-salt-change-me}
+      ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY:-0000000000000000000000000000000000000000000000000000000000000000}
+      DATABASE_URL: postgresql://ethnomed:${POSTGRES_PASSWORD:-ethnomed-local-only}@postgres:5432/langfuse
+      CLICKHOUSE_MIGRATION_URL: clickhouse://clickhouse:9000
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-clickhouse}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-clickhouse-local-only}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_AUTH: ${REDIS_AUTH:-redis-local-only}
+      LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+      LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+      LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minio}
+      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minio-local-only}
+      LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://minio:9000
+      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+      LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
+      LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
+      LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minio}
+      LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minio-local-only}
+      LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://127.0.0.1:9090
+      LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+      TELEMETRY_ENABLED: "false"
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3000/api/public/ready').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))\""]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  langfuse-worker:
+    image: langfuse/langfuse-worker:3.170.0
+    restart: unless-stopped
+    profiles: [full]
+    depends_on:
+      langfuse-web:
+        condition: service_healthy
+    environment:
+      <<: *langfuse-env
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3030/api/ready').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))\""]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.3
+    restart: unless-stopped
+    profiles: [full]
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-clickhouse}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-clickhouse-local-only}
+    volumes:
+      - langfuse-clickhouse-data:/var/lib/clickhouse
+      - langfuse-clickhouse-logs:/var/log/clickhouse-server
+    ports:
+      - "127.0.0.1:8123:8123"
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:8123/ping || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  minio:
+    image: minio/minio:RELEASE.2025-09-07T16-13-09Z
+    restart: unless-stopped
+    profiles: [full]
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minio-local-only}
+    ports:
+      - "127.0.0.1:9090:9000"
+      - "127.0.0.1:9091:9001"
+    volumes:
+      - langfuse-minio-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --silent http://127.0.0.1:9000/minio/health/live >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    profiles: [full]
+    command: ["redis-server", "--requirepass", "${REDIS_AUTH:-redis-local-only}", "--maxmemory-policy", "noeviction"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - langfuse-redis-data:/data
+    healthcheck:
+      test: ['CMD-SHELL', 'redis-cli -a "${REDIS_AUTH:-redis-local-only}" ping | grep PONG']
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  neo4j:
+    image: neo4j:5.26.34-community
+    restart: unless-stopped
+    profiles: [full, temporal]
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-course-ci-synthetic-only}
+      NEO4J_server_memory_heap_max__size: 512m
+      NEO4J_server_memory_pagecache_size: 128m
+    ports:
+      - "127.0.0.1:17474:7474"
+      - "127.0.0.1:17687:7687"
+    volumes:
+      - ethnomed-neo4j:/data
+    healthcheck:
+      test: ['CMD-SHELL', 'cypher-shell -u neo4j -p "$${NEO4J_AUTH#*/}" "RETURN 1" >/dev/null 2>&1']
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  temporal:
+    profiles: [temporal, temporal-ui]
+    image: temporalio/temporal:1.10.2
+    command: ["server", "start-dev", "--ip", "0.0.0.0", "--headless", "--db-filename", "/tmp/ethnomed-temporal.db"]
+    restart: unless-stopped
+    ports: ["127.0.0.1:7233:7233"]
+    volumes: ["ethnomed-temporal:/tmp"]
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "localhost:7233"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  temporal-ui:
+    profiles: [temporal-ui]
+    image: temporalio/ui:2.56.4
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+    depends_on:
+      temporal:
+        condition: service_healthy
+    ports: ["127.0.0.1:8233:8080"]
+
+  report-api:
+    profiles: [temporal]
+    build: &report-build
+      context: .
+      args:
+        ETHNOMED_EXTRAS: research temporal observability
+    depends_on:
+      postgres:
+        condition: service_healthy
+      neo4j:
+        condition: service_healthy
+      temporal:
+        condition: service_healthy
+    environment: &report-env
+      ETHNOMED_BACKEND: neo4j
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-course-ci-synthetic-only}
+      ETHNOMED_AUDIT_DATABASE_URL: postgresql://ethnomed:${POSTGRES_PASSWORD:-ethnomed-local-only}@postgres:5432/ethnomed
+      ETHNOMED_REPORT_ENGINE: temporal
+      ETHNOMED_TEMPORAL_ADDRESS: temporal:7233
+      ETHNOMED_REQUIRE_WRITE_AUTH: '1'
+      ETHNOMED_OPERATOR_TOKEN: ${ETHNOMED_OPERATOR_TOKEN:-}
+      ETHNOMED_OPERATOR_NAME: ${ETHNOMED_OPERATOR_NAME:-operator}
+      ETHNOMED_TELEMETRY_ENABLED: ${ETHNOMED_TELEMETRY_ENABLED:-0}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_TRACES_HEADERS: ${OTEL_EXPORTER_OTLP_TRACES_HEADERS:-}
+    ports: ["127.0.0.1:18868:8000"]
+    command: ["python", "scripts/container_demo.py"]
+
+  report-worker:
+    profiles: [temporal]
+    build: *report-build
+    depends_on:
+      report-api:
+        condition: service_healthy
+    environment: *report-env
+    command: ["python", "scripts/run_report_worker.py"]
+    healthcheck:
+      disable: true
+    stop_grace_period: 90s
+
+volumes:
+  ethnomed-temporal:
+  ethnomed-postgres:
+  ethnomed-neo4j:
+  langfuse-clickhouse-data:
+  langfuse-clickhouse-logs:
+  langfuse-minio-data:
+  langfuse-redis-data:

@@ -1,0 +1,395 @@
+/*
+ * Entity Detail Page Styles (Herbs, Compounds, Targets)
+ */
+.entity-main {
+  padding-top: 30px;
+  padding-bottom: 40px;
+}
+
+.breadcrumbs {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font: 12px / 1.5 var(--sans);
+  margin-bottom: 24px;
+  padding: 4px 12px;
+  background: rgba(255, 253, 249, 0.72);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-pill);
+}
+
+.breadcrumbs a:hover {
+  color: var(--brand);
+}
+
+.entity-heading {
+  background:
+    radial-gradient(ellipse 65% 110% at 92% 0%, rgba(168, 147, 104, 0.14), transparent 65%),
+    var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 28px 30px;
+  box-shadow: var(--shadow-sm);
+}
+
+.entity-head-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.entity-kind-badge {
+  font: 600 11px / 1.5 var(--sans);
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--brand-soft);
+  color: var(--brand);
+  border: 1px solid rgba(140, 76, 70, 0.24);
+}
+
+.entity-scope-badge {
+  font: 500 11px / 1.5 var(--sans);
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted);
+  color: var(--muted);
+  border: 1px solid var(--border-subtle);
+}
+
+.entity-highlights {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.highlight-pill {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 13px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.highlight-pill small {
+  font: 11px / 1.4 var(--sans);
+  color: var(--muted);
+}
+
+.highlight-pill strong {
+  font: 500 13px / 1.5 var(--sans);
+  color: var(--ink);
+}
+
+.field-groups {
+  display: grid;
+  gap: 20px;
+}
+
+.field-group-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--gold-deep);
+  margin: 0 0 10px;
+}
+
+.entity-rel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.entity-rel-head h2 {
+  margin-bottom: 0;
+}
+
+.entity-inline-tabs {
+  margin-bottom: 0;
+}
+
+.alias-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.alias-chip {
+  padding: 5px 12px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+
+.origin-limitation {
+  font-size: 13px;
+  color: var(--muted);
+  margin-bottom: 14px;
+  line-height: 1.8;
+}
+
+.entity-heading h1 {
+  font-size: 32px;
+  font-weight: 500;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  margin: 8px 0 10px;
+  color: var(--ink);
+}
+
+.entity-code {
+  font: 13px / 1.7 var(--sans);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.entity-actions {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 22px;
+}
+
+.entity-note {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.85;
+  margin-top: 14px;
+  padding-inline: 4px;
+  overflow-wrap: anywhere;
+}
+
+.entity-main section {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  padding: 28px 30px;
+  margin-top: 22px;
+  box-shadow: var(--shadow-xs);
+}
+
+.entity-main h2 {
+  font-size: 21px;
+  font-weight: 500;
+  color: #544132;
+  margin-bottom: 16px;
+}
+
+.entity-main .muted {
+  font-size: 13px;
+  line-height: 1.85;
+  margin-bottom: 14px;
+}
+
+.field-grid {
+  display: grid;
+  grid-template-columns: 164px minmax(0, 1fr);
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.85;
+  gap: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.field-grid dt,
+.field-grid dd {
+  margin: 0;
+  padding: 12px 16px;
+  border-bottom: 1px solid rgba(222, 216, 205, 0.72);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.field-grid dt {
+  color: var(--ink-soft);
+  font-weight: 500;
+  background: var(--surface-subtle);
+}
+
+.field-grid dd {
+  font-family: var(--sans);
+  background: var(--surface);
+}
+
+.table-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.entity-main table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 13px;
+  line-height: 1.75;
+  text-align: left;
+}
+
+.entity-main th,
+.entity-main td {
+  padding: 12px 15px;
+  border-bottom: 1px solid rgba(222, 216, 205, 0.72);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.entity-main th {
+  font: 600 12px / 1.5 var(--sans);
+  background: var(--surface-muted);
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+.entity-main td:first-child {
+  min-width: 170px;
+}
+
+.entity-main tbody tr {
+  transition: background-color var(--t-fast) var(--ease-out);
+}
+
+.entity-main tbody tr:nth-child(even) {
+  background: rgba(250, 247, 241, 0.65);
+}
+
+.entity-main tbody tr:hover {
+  background: rgba(168, 147, 104, 0.11);
+}
+
+.entity-link,
+.source-link {
+  color: var(--brand);
+  text-decoration: underline;
+  text-decoration-color: rgba(140, 76, 70, 0.36);
+  text-underline-offset: 4px;
+  overflow-wrap: anywhere;
+}
+
+.entity-link:hover,
+.source-link:hover {
+  color: var(--brand-dark);
+  text-decoration-color: var(--brand-dark);
+}
+
+.source-link {
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.origin {
+  margin-top: 24px;
+  color: var(--muted);
+  font-size: 13px;
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 14px 18px;
+}
+
+.origin summary {
+  cursor: pointer;
+  font-weight: 500;
+  color: var(--ink-soft);
+}
+
+.origin[open] summary {
+  margin-bottom: 14px;
+}
+
+#more,
+#more-targets {
+  margin-top: 16px;
+}
+
+#loading {
+  padding: 48px 24px;
+  color: var(--muted);
+  text-align: center;
+}
+
+/* Native <dialog> styled with frosted backdrop & modern card feel */
+.source-dialog {
+  width: min(860px, calc(100% - 32px));
+  max-height: 85vh;
+  overflow: auto;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--ink);
+  padding: 28px;
+  box-shadow: var(--shadow-lg);
+}
+
+.source-dialog::backdrop {
+  background: rgba(51, 44, 39, 0.48);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+.source-dialog h2 {
+  margin: 14px 0;
+}
+
+.source-dialog pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 12px / 1.75 var(--sans);
+  background: var(--surface-subtle);
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+}
+
+.source-dialog details {
+  margin: 14px 0;
+}
+
+@media (max-width: 700px) {
+  .entity-main {
+    padding-top: 20px;
+  }
+  .entity-heading {
+    padding: 20px 18px;
+  }
+  .entity-heading h1 {
+    font-size: 25px;
+  }
+  .entity-main section {
+    padding: 20px 16px;
+  }
+  .field-grid {
+    grid-template-columns: 108px minmax(0, 1fr);
+    font-size: 13px;
+  }
+  .field-grid dt,
+  .field-grid dd {
+    padding: 10px;
+  }
+  .entity-main th,
+  .entity-main td {
+    padding: 10px;
+    font-size: 12px;
+  }
+  .entity-actions .button {
+    width: 100%;
+  }
+  .breadcrumbs {
+    font-size: 11px;
+    gap: 8px;
+  }
+}

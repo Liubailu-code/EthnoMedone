@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f7f5f0">
+  <title>报告审阅 · EthnoMedOne</title>
+  <link rel="icon" href="/assets/logo.png">
+  <link rel="stylesheet" href="/theme.css">
+  <link rel="stylesheet" href="/animate.css">
+  <link rel="stylesheet" href="/pages.css">
+  <link rel="stylesheet" href="/reports.css">
+  <script type="module" src="/enhance.js"></script>
+  <script type="module" src="/reports.js"></script>
+</head>
+<body data-report-page="review">
+  <a class="skip-link" href="#main">跳到主要内容</a>
+  <!-- site-header -->
+
+  <main id="main">
+    <section class="page-intro animate__animated animate__fadeIn animate__fast">
+      <div class="shell page-header-row">
+        <div>
+          <h1>报告审阅</h1>
+          <p class="intro">核对本轮调研范围、报告正文与引用出处，确认无误后通过，或填写意见驳回。</p>
+        </div>
+        <div class="page-status-wrap">
+          <a id="back-report" class="button secondary" href="/reports.html">返回报告工作台</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="report-workspace shell">
+      <p id="report-error" class="error-message" role="alert" hidden></p>
+
+      <div id="run-view" class="report-layout" hidden>
+        <div>
+          <section class="report-section" aria-labelledby="run-question">
+            <div class="report-section-head">
+              <h2 id="run-question"></h2>
+              <span id="run-status" class="report-status" role="status"></span>
+            </div>
+            <p id="run-message" class="report-note" hidden></p>
+          </section>
+
+          <section id="material" class="report-section report-review-material" aria-labelledby="material-title" hidden>
+            <h2 id="material-title"></h2>
+            <div id="material-body"></div>
+          </section>
+        </div>
+
+        <aside class="report-sidebar">
+          <div class="report-section-head">
+            <h2>审阅决定</h2>
+            <button id="refresh-report" class="button secondary report-compact" type="button">刷新状态</button>
+          </div>
+          <dl id="run-meta" class="report-meta"></dl>
+          <form id="review-form" class="report-form" hidden>
+            <label for="reviewer">审阅人姓名</label>
+            <input id="reviewer" required maxlength="120" autocomplete="name" placeholder="输入审阅人署名">
+            <label for="review-decision">审阅结论</label>
+            <select id="review-decision" required>
+              <option value="">请选择结论</option>
+              <option value="approval">通过，进入下一步</option>
+              <option value="rejection">驳回并说明理由</option>
+            </select>
+            <label id="reason-label" for="review-reason" hidden>驳回说明</label>
+            <textarea id="review-reason" rows="3" maxlength="500" hidden placeholder="说明需要调整或补充的内容"></textarea>
+            <button class="button primary" type="submit">提交审阅结论</button>
+          </form>
+        </aside>
+      </div>
+    </div>
+  </main>
+
+  <!-- site-footer -->
+</body>
+</html>

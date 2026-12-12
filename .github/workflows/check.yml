@@ -1,0 +1,100 @@
+name: Check
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install uv==0.13.13
+      - run: uv sync --locked --extra dev
+      - run: uv run --no-sync ruff check app scripts tests
+      - run: uv run --no-sync ruff format --check app/settings.py app/logging_setup.py app/model_adapter.py scripts/container_entrypoint.py
+      - run: uv run --no-sync mypy
+      - run: uv export --locked --format requirements-txt --no-dev --no-emit-project --no-hashes --no-header --output-file requirements-lock.txt && git diff --exit-code -- requirements-lock.txt
+      - run: uv export --locked --no-dev --extra research --extra temporal --extra mcp --extra observability --extra ingest --no-emit-project --no-hashes --output-file /tmp/audit-requirements.txt
+      - run: uv run --no-sync pip-audit --disable-pip --no-deps -r /tmp/audit-requirements.txt
+  extensions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install uv==0.13.13
+      - run: uv sync --locked --extra dev --extra mcp --extra observability --extra ingest
+      - run: uv run --no-sync python -m pytest -q tests/test_mcp_stdio.py tests/test_observability.py tests/test_docling_ingest.py
+  docker-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --build-arg 'ETHNOMED_EXTRAS=temporal observability' -t ethnomedone:ci .
+      - run: docker run -d --name ethnomedone-ci -p 127.0.0.1:8000:8000 -e ETHNOMED_BACKEND=sqlite-baseline -e ETHNOMED_CONTAINER_SQLITE_DEMO=1 ethnomedone:ci
+      - run: curl --fail --retry 20 --retry-delay 2 --retry-all-errors http://127.0.0.1:8000/api/ready
+      - run: docker exec ethnomedone-ci sh -c 'test "$(id -u)" -ne 0'
+      - if: always()
+        run: docker logs ethnomedone-ci && docker rm -f ethnomedone-ci
+  test:
+    runs-on: ubuntu-latest
+    services:
+      neo4j:
+        image: neo4j:5.26.34-community
+        env:
+          NEO4J_AUTH: neo4j/ci-synthetic-local-only
+        ports: ["7687:7687"]
+        options: >-
+          --health-cmd "cypher-shell -u neo4j -p ci-synthetic-local-only 'RETURN 1'"
+          --health-interval 10s --health-timeout 5s --health-retries 15
+    env:
+      NEO4J_URI: bolt://localhost:7687
+      NEO4J_PASSWORD: ci-synthetic-local-only
+      ETHNOMED_BACKEND: neo4j
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install uv==0.13.13
+      - run: uv sync --locked --extra dev --extra research
+      - run: uv run --no-sync python -m pytest -q
+      - run: uv run --no-sync python scripts/create_demo.py
+      - run: uv run --no-sync python scripts/evaluate.py
+      - run: uv run --no-sync python scripts/synthetic_demo.py generate runtime/synthetic-demo
+      - run: uv run --no-sync python scripts/synthetic_demo.py install runtime/synthetic-demo --activate
+      - run: uv run --no-sync python -m pytest -q
+        env:
+          ETHNOMED_GRAPH_TESTS: '1'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: development-evaluation
+          path: reports/evaluation.json
+  postgres-audit:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: audit_test
+          POSTGRES_PASSWORD: audit-test-local-only
+          POSTGRES_DB: audit_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U audit_test -d audit_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      ETHNOMED_TEMPORAL_TESTS: '1'
+      ETHNOMED_TEST_POSTGRES_URL: postgresql://audit_test:audit-test-local-only@127.0.0.1:5432/audit_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install uv==0.13.13
+      - run: uv sync --locked --extra dev --extra temporal
+      - run: uv run --no-sync python -m pytest -q tests/test_audit.py

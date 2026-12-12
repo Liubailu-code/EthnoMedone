@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f7f5f0">
+  <title>科研报告 · EthnoMedOne</title>
+  <link rel="icon" href="/assets/logo.png">
+  <link rel="stylesheet" href="/theme.css">
+  <link rel="stylesheet" href="/animate.css">
+  <link rel="stylesheet" href="/pages.css">
+  <link rel="stylesheet" href="/reports.css">
+  <script type="module" src="/enhance.js"></script>
+  <script type="module" src="/reports.js"></script>
+</head>
+<body data-report-page="workspace">
+  <a class="skip-link" href="#main">跳到主要内容</a>
+  <!-- site-header -->
+
+  <main id="main">
+    <section class="page-intro animate__animated animate__fadeIn animate__fast">
+      <div class="shell page-header-row">
+        <div>
+          <h1>科研报告</h1>
+          <p class="intro">围绕关心的药材发起结构化调研，按「确认药材 → 范围审批 → 报告终审」核验依据后导出完整报告。</p>
+        </div>
+        <div class="page-status-wrap">
+          <a id="new-report" class="button secondary" href="/reports.html" hidden>发起新报告</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="report-workspace shell">
+      <p id="report-error" class="error-message" role="alert" hidden></p>
+
+      <div id="start-view" class="report-layout">
+        <section class="report-section" aria-labelledby="start-title">
+          <h2 id="start-title">发起调研报告</h2>
+          <p class="report-lead">描述想梳理的研究主题，并填写涉及的药材，系统将收集可追溯证据并生成待审阅材料。</p>
+
+          <div class="preset-bar report-presets">
+            <span>示例模板</span>
+            <button type="button" class="preset-chip" data-report-template="整理黄芩与黄连的化学成分及共同成分关联证据|黄芩&#10;黄连">黄芩 × 黄连关联证据</button>
+            <button type="button" class="preset-chip" data-report-template="梳理甘草的主要化学成分及已收录靶点线索|甘草">甘草成分与靶点线索</button>
+          </div>
+
+          <form id="start-form" class="report-form">
+            <label for="report-question">研究问题</label>
+            <textarea id="report-question" rows="3" minlength="2" maxlength="2000" required placeholder="例如：整理黄芩与黄连的化学成分及关联依据"></textarea>
+
+            <label for="report-subjects">涉及药材 <span class="muted">选填 · 每行一味 · 最多 5 味</span></label>
+            <textarea id="report-subjects" rows="3" maxlength="1504" placeholder="黄芩&#10;黄连"></textarea>
+
+            <label id="report-text-option" class="report-option" hidden>
+              <input id="report-reviewed-text" type="checkbox">同时检索已审核文献摘录
+            </label>
+            <label for="report-text-mode" id="report-text-mode-label" hidden>文本排序方式</label>
+            <select id="report-text-mode" aria-describedby="report-text-disclosure" hidden disabled></select>
+            <p id="report-text-disclosure" class="report-note" hidden></p>
+
+            <label id="report-draft-option" class="report-option" hidden>
+              <input id="report-llm-draft" type="checkbox" aria-describedby="report-draft-disclosure" disabled>使用模型辅助摘编原文
+            </label>
+            <p id="report-draft-disclosure" class="report-note" hidden>范围审批通过后，将仅向已配置的模型发送研究问题及最多四条待核对摘录。</p>
+
+            <div class="report-actions">
+              <button class="button primary" type="submit">开始生成报告 <span>↗</span></button>
+            </div>
+          </form>
+        </section>
+
+        <aside class="report-sidebar" aria-labelledby="open-title">
+          <div id="recent-reports-wrap">
+            <h2>最近记录</h2>
+            <p id="report-history-status" role="status"></p>
+            <ul id="recent-reports" class="recent-report-list"></ul>
+            <button id="report-history-more" type="button" class="button secondary" hidden>较早记录</button>
+            <button id="report-history-refresh" type="button" class="button secondary">刷新记录</button>
+          </div>
+          <h2 id="open-title">按编号打开报告</h2>
+          <p class="report-lead">输入他人分享或此前保存的 32 位报告编号继续查看或审阅。</p>
+          <form id="open-form" class="report-form">
+            <label for="existing-run">报告编号</label>
+            <input id="existing-run" minlength="32" maxlength="32" pattern="[a-f0-9]{32}" required spellcheck="false" placeholder="粘贴 32 位十六进制编号">
+            <button class="button secondary" type="submit">打开报告</button>
+          </form>
+        </aside>
+      </div>
+
+      <div id="run-view" class="report-layout" hidden>
+        <div>
+          <section class="report-section" aria-labelledby="run-question">
+            <div class="report-section-head">
+              <h2 id="run-question"></h2>
+              <span id="run-status" class="report-status" role="status"></span>
+            </div>
+            <ol id="run-steps" class="report-steps" aria-label="调研进度"></ol>
+            <p id="run-message" class="report-note" hidden></p>
+            <div class="report-actions">
+              <a id="open-review" class="button primary" hidden></a>
+              <button id="advance-report" class="button secondary" type="button" hidden>继续执行</button>
+              <button id="cancel-report" class="button secondary" type="button" hidden>取消报告</button>
+              <div id="report-exports" class="report-export-actions" hidden>
+                <button id="export-report" class="button primary" type="button">导出 JSON</button>
+                <button id="export-markdown" class="button secondary" type="button">导出 Markdown</button>
+                <button id="export-csv" class="button secondary" type="button">导出 CSV</button>
+                <button id="export-bibtex" class="button secondary" type="button">导出 BibTeX</button>
+              </div>
+              <button id="retry-draft" class="button secondary" type="button" hidden>重试摘编</button>
+            </div>
+          </section>
+
+          <section id="clarify-view" class="report-section" aria-labelledby="clarify-title" hidden>
+            <h2 id="clarify-title">确认对应药材</h2>
+            <p class="report-lead">部分名称匹配到多个条目，请点选对应的准确药材后再继续。</p>
+            <div id="candidate-list"></div>
+            <form id="clarify-form" class="report-form">
+              <label for="clarify-subjects">已确认的药材列表 <span class="muted">每行一项</span></label>
+              <textarea id="clarify-subjects" rows="4" maxlength="1504" required></textarea>
+              <div class="report-actions">
+                <button class="button primary" type="submit">确认并继续</button>
+              </div>
+            </form>
+          </section>
+
+          <section id="material" class="report-section" aria-labelledby="material-title" hidden>
+            <h2 id="material-title"></h2>
+            <div id="material-body"></div>
+          </section>
+        </div>
+
+        <aside class="report-sidebar">
+          <div class="report-section-head">
+            <h2>任务信息</h2>
+            <button id="refresh-report" class="button secondary report-compact" type="button">刷新状态</button>
+          </div>
+          <dl id="run-meta" class="report-meta"></dl>
+          <h3>状态记录</h3>
+          <ol id="run-events" class="report-events"></ol>
+        </aside>
+      </div>
+    </div>
+  </main>
+
+  <!-- site-footer -->
+</body>
+</html>

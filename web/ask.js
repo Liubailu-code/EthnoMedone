@@ -1,3 +1,4 @@
+import { readContext } from './ui.js';
 import { api } from './api.js';
 
 const $ = (selector) => document.querySelector(selector);
@@ -309,6 +310,8 @@ async function askQuestion(question) {
   $('#answer-question').textContent = q;
   $('#answer-content').replaceChildren();
   $('#answer-meta').replaceChildren();
+  $('#answer-signals').replaceChildren();
+  $('#answer-signals').hidden = true;
   $('#answer-limitations').hidden = true;
   $('#answer-loading').hidden = false;
   $('#evidence-content').replaceChildren();
@@ -320,10 +323,11 @@ async function askQuestion(question) {
   $('#answer-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
 
   try {
+    if (q.length < 2) throw new Error('问题至少需要两个字。');
     const data = await api(
       '/api/research',
       {
-        readContext: state.clarificationContext || {},
+        readContext: state.clarificationContext || readContext,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ question: q, mode: $('#mode-select').value, top_k: 6 })
@@ -367,6 +371,12 @@ $('#ask-form').addEventListener('submit', (event) => {
   askQuestion($('#question-input').value);
 });
 
+$('#question-input').addEventListener('input', () => {
+  state.clarificationContext = null;
+  $('#answer-signals').replaceChildren();
+  $('#answer-signals').hidden = true;
+});
+
 $('#question-input').addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
     event.preventDefault();
@@ -408,7 +418,7 @@ async function initialize() {
     const option = $('#mode-select option[value="llm"]');
     option.disabled = !data.capabilities?.research_llm;
     option.textContent = data.capabilities?.research_llm ? '模型辅助整理' : '模型辅助整理 · 未配置';
-    $('#footer-version').textContent = data.version || data.snapshot?.id || '数据服务已连接';
+    $('#footer-version').textContent = readContext.core_release_id || data.version || data.snapshot?.id || '数据服务已连接';
   } catch (e) {
     const noteEl = $('#demo-scope-note');
     noteEl.textContent = '数据服务未连接';

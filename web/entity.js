@@ -386,7 +386,7 @@ async function initialize() {
       actions.append(
         actionBtn('查看关联图谱 ↗', `/herbs.html?${new URLSearchParams({ q: id, view: 'graph', ...context })}`, true),
         actionBtn('对比共同成分', `/compare.html?${new URLSearchParams({ first: id, ...context })}`),
-        actionBtn('向证据助手提问', `/ask.html?${new URLSearchParams({ q: `${data.item.name || id}有哪些成分？` })}`)
+        actionBtn('向证据助手提问', `/ask.html?${new URLSearchParams({ q: `${id}有哪些成分？`, ...context })}`)
       );
     } else if (kind === 'target') {
       actions.append(

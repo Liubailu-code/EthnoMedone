@@ -1,6 +1,7 @@
 import {
   $,
   api,
+  readScope,
   contextUrl,
   node,
   appendTableRows,
@@ -21,6 +22,14 @@ const requestedTab = params.get('tab');
 const defaultMode = document.body.dataset.defaultMode || 'compare';
 let activeMode = ['reverse', 'compare', 'many', 'compound'].includes(requestedTab) ? requestedTab : defaultMode;
 
+const scopes = { compare: readScope(), many: readScope(), compound: readScope(), reverse: readScope() };
+const applied = {};
+function remember(mode, fields) {
+  applied[mode] = fields;
+  if (mode !== activeMode) return;
+  history.replaceState(null, '', contextUrl(location.pathname, { tab: mode !== defaultMode ? mode : '', ...fields }));
+}
+
 function setMode(mode, updateHistory = true) {
   activeMode = mode;
   document.querySelectorAll('.mode-tab').forEach((btn) => {
@@ -34,7 +43,7 @@ function setMode(mode, updateHistory = true) {
   $('#panel-reverse').hidden = mode !== 'reverse';
   if ($('#error')) $('#error').hidden = true;
   if (updateHistory) {
-    history.replaceState(null, '', contextUrl(location.pathname, mode === defaultMode ? {} : { tab: mode }));
+    remember(mode, applied[mode] || {});
   }
 }
 
@@ -54,6 +63,9 @@ function setHerbField(field, id, name) {
 
 for (const field of ['first', 'second']) {
   $('#' + field).addEventListener('input', () => {
+    scopes.compare.invalidate();
+    $('#comparison').replaceChildren();
+    $('#' + field + '-candidates').replaceChildren();
     const input = $('#' + field);
     input.dataset.resolvedId = '';
     input.dataset.resolvedName = '';
@@ -61,13 +73,13 @@ for (const field of ['first', 'second']) {
   });
 }
 
-async function resolveHerb(field) {
+async function resolveHerb(field, request) {
   const input = $('#' + field);
   const presetId = input.dataset.resolvedId;
   const queryValue = presetId || input.value.trim();
   if (!queryValue) return null;
 
-  const out = await api('/api/graph/herbs', { q: queryValue, limit: 20 });
+  const out = await request('/api/graph/herbs', { q: queryValue, limit: 20 });
   const box = $('#' + field + '-candidates');
   box.replaceChildren();
 
@@ -95,23 +107,14 @@ const COMPARE_HEADERS = ['化学成分', '编号'];
 
 async function runCompare() {
   $('#comparison').replaceChildren();
-  const [first, second] = await Promise.all([resolveHerb('first'), resolveHerb('second')]);
-  if (!first || !second) {
-    throw new Error('请先在上方候选中点选具体的药材，再查看共同成分。');
-  }
+  const request = scopes.compare.begin();
+  const [first, second] = await Promise.all([resolveHerb('first', request), resolveHerb('second', request)]);
+  if (!first || !second) return;
   if (first.id === second.id) {
     throw new Error('请选择两味不同的药材进行对比。');
   }
-  const out = await api('/api/graph/compare', { first_id: first.id, second_id: second.id, limit: 100 });
-  history.replaceState(
-    null,
-    '',
-    contextUrl(location.pathname, {
-      ...(defaultMode !== 'compare' ? { tab: 'compare' } : {}),
-      first: first.id,
-      second: second.id
-    })
-  );
+  const out = await request('/api/graph/compare', { first_id: first.id, second_id: second.id, limit: 100 });
+  remember('compare', { first: first.id, second: second.id });
 
   const summary = node('div', undefined, 'result-summary-bar');
   const sumText = node('span');
@@ -152,17 +155,23 @@ $('#compare-form').addEventListener('submit', (e) => {
 });
 
 async function runMany() {
+  const request = scopes.many.begin();
+  $('#many-result').replaceChildren();
   const values = $('#many-herbs').value.split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
   if (values.length < 2 || values.length > 5) throw new Error('请填写 2–5 味不同药材，每行一味。');
   const resolved = [];
   for (const value of values) {
-    const out = await api('/api/graph/herbs', { q: value, limit: 20 });
+    const out = await request('/api/graph/herbs', { q: value, limit: 20 });
     if (out.resolution !== 'unique_exact') throw new Error(`“${value}”未唯一匹配，请先使用明确的药材编号。`);
     resolved.push(out.items[0].item);
   }
-  const out = await api('/api/graph/compare-many', { herb_ids: resolved.map((item) => item.id), limit: 100 });
+  const herb_ids = resolved.map((item) => item.id);
+  if (new Set(herb_ids).size !== herb_ids.length) throw new Error('药材重复，请选择不同药材。');
+  const out = await request('/api/graph/compare-many', { herb_ids });
+  remember('many', { herb_ids });
   const summary = node('div', undefined, 'result-summary-bar');
-  summary.append(node('span', `${resolved.map((item) => item.name || item.id).join('、')} 共收录 ${out.total} 个共同成分`));
+  const shown = out.truncated ? `（显示前 ${out.items.length} 项）` : '';
+  summary.append(node('span', `${resolved.map((item) => item.name || item.id).join('、')} 共收录 ${out.total} 个共同成分${shown}`));
   $('#many-result').replaceChildren(summary);
   if (!out.items.length) {
     $('#many-result').append(node('p', '当前发布版本中未发现全部药材共有的成分记录。', 'panel-description'));
@@ -178,9 +187,11 @@ if ($('#many-form')) $('#many-form').addEventListener('submit', (e) => {
 
 async function runCompound() {
   const query = $('#compound-query').value.trim();
-  const out = await api('/api/graph/resolve', { q: query, entity_type: 'Compound', limit: 20 });
+  const request = scopes.compound.begin();
   $('#compound-candidates').replaceChildren();
   $('#compound-result').replaceChildren();
+  const out = await request('/api/graph/resolve', { q: query, entity_type: 'Compound', limit: 20 });
+  remember('compound', { q: query });
   if (out.resolution !== 'unique_exact') {
     candidates($('#compound-candidates'), out, (item) => {
       $('#compound-query').value = item.id;
@@ -189,13 +200,22 @@ async function runCompound() {
     return;
   }
   const compound = out.items[0].item;
-  const related = await api(`/api/graph/compounds/${encodeURIComponent(compound.id)}/herbs`, { limit: 100 });
+  const path = `/api/graph/compounds/${encodeURIComponent(compound.id)}/herbs`;
+  const related = await request(path, { limit: 100 });
+  remember('compound', { q: compound.id });
   $('#compound-result').append(node('div', `${compound.name || compound.id} 当前版本关联 ${related.total} 味药材`, 'result-summary-bar'));
   if (!related.items.length) {
     $('#compound-result').append(node('p', '当前版本暂未收录该成分的药材关联。', 'panel-description'));
     return;
   }
-  appendTableRows($('#compound-result'), ['药材', '编号', '来源'], related.items.map((row) => [entityLink('herb', row.item, related.read_context), row.item.id, row.sources]), true);
+  const headers = ['药材', '编号', '来源', '依据溯源'];
+  const mapRow = (row, page) => [
+    entityLink('herb', row.item, page.read_context), row.item.id, row.sources,
+    sourceLink(row.relation_id, page.read_context)
+  ];
+  const container = $('#compound-result');
+  appendTableRows(container, headers, related.items.map((row) => mapRow(row, related)), true);
+  nextPage(container, related, path, { limit: 100 }, headers, mapRow);
 }
 
 if ($('#compound-form')) $('#compound-form').addEventListener('submit', (e) => {
@@ -204,21 +224,59 @@ if ($('#compound-form')) $('#compound-form').addEventListener('submit', (e) => {
 });
 
 $('#swap-herbs').addEventListener('click', () => {
+  scopes.compare.invalidate();
+  $('#comparison').replaceChildren();
   const f = $('#first');
   const s = $('#second');
   const temp = { val: f.value, id: f.dataset.resolvedId, name: f.dataset.resolvedName };
   setHerbField('first', s.dataset.resolvedId, s.dataset.resolvedName || s.value);
   setHerbField('second', temp.id, temp.name || temp.val);
+  remember('compare', { first: f.dataset.resolvedId || f.value, second: s.dataset.resolvedId || s.value });
 });
 
-document.querySelectorAll('[data-pair]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const [a, b] = btn.dataset.pair.split('|').map((part) => part.split(':'));
-    setHerbField('first', a[0], a[1]);
-    setHerbField('second', b[0], b[1]);
-    guarded(btn, runCompare);
-  });
-});
+const pairIds = [['H0003668', 'H0001115'], ['H0001882', 'H0003799'], ['H0002463', 'H0001779']];
+
+async function initPairs(synthetic, prefill) {
+  const presets = $('#compare-presets');
+  const pairs = synthetic ? [['H0000001', 'H0000002']] : pairIds;
+  const resolved = await Promise.allSettled(pairs.map((ids) => Promise.all(ids.map(async (id) => {
+    const out = await api('/api/graph/herbs', { q: id, limit: 1 });
+    const herb = out.items[0]?.item;
+    return out.resolution === 'unique_exact' && herb?.id === id && herb.name ? herb : null;
+  }))));
+  let count = 0;
+  for (const result of resolved) {
+    if (result.status !== 'fulfilled' || !result.value.every(Boolean)) continue;
+    const [a, b] = result.value;
+    const fill = () => {
+      setHerbField('first', a.id, a.name);
+      setHerbField('second', b.id, b.name);
+    };
+    const button = node('button', `${a.name} × ${b.name}`, 'preset-chip');
+    button.type = 'button';
+    button.dataset.pair = [a.id, b.id].join('|');
+    button.addEventListener('click', () => {
+      fill();
+      guarded(button, runCompare);
+    });
+    presets.append(button);
+    if (prefill && !count && !$('#first').value && !$('#second').value) fill();
+    count++;
+  }
+  presets.hidden = !count;
+}
+
+for (const [mode, fields] of Object.entries({
+  many: ['many-herbs'], compound: ['compound-query'], reverse: ['target-query', 'target-source']
+})) {
+  for (const field of fields) {
+    $('#' + field)?.addEventListener('input', () => {
+      scopes[mode].invalidate();
+      $('#' + mode + '-result').replaceChildren();
+      $(mode === 'reverse' ? '#target-candidates' : '#compound-candidates')?.replaceChildren();
+    });
+  }
+}
 
 /* ===== Mode 2: Target Reverse Lookup ===== */
 const REVERSE_HEADERS = ['关联药材', '桥梁成分', '依据溯源'];
@@ -228,10 +286,12 @@ async function runReverse() {
   const source = $('#target-source').value.trim();
   if (!q) return;
 
-  const resolved = await api('/api/graph/resolve', { q, entity_type: 'Target', limit: 20 });
+  const request = scopes.reverse.begin();
   $('#target-candidates').replaceChildren();
   $('#reverse-result').replaceChildren();
 
+  const resolved = await request('/api/graph/resolve', { q, entity_type: 'Target', limit: 20 });
+  remember('reverse', { q, source });
   if (resolved.resolution !== 'unique_exact') {
     candidates(
       $('#target-candidates'),
@@ -243,20 +303,12 @@ async function runReverse() {
       },
       '靶点'
     );
-    throw new Error('请从上方候选中选择一个具体靶点。');
+    return;
   }
 
   const target = resolved.items[0].item;
-  const out = await api(`/api/graph/targets/${encodeURIComponent(target.id)}/herbs`, { limit: 20, source });
-  history.replaceState(
-    null,
-    '',
-    contextUrl(location.pathname, {
-      ...(defaultMode !== 'reverse' ? { tab: 'reverse' } : {}),
-      q: target.id,
-      ...(source ? { source } : {})
-    })
-  );
+  const out = await request(`/api/graph/targets/${encodeURIComponent(target.id)}/herbs`, { limit: 20, source });
+  remember('reverse', { q: target.id, source });
 
   const summary = node('div', undefined, 'result-summary-bar');
   const sumText = node('span');
@@ -318,10 +370,6 @@ document.querySelectorAll('[data-target-example]').forEach((btn) => {
 initializePage(async () => {
   const status = await initGraph();
   if (status.data_mode === 'synthetic') {
-    setHerbField('first', 'H0000001', '合成甲药');
-    setHerbField('second', 'H0000002', '合成乙药');
-    const presets = $('#compare-presets');
-    if (presets) presets.hidden = true;
     $('#target-query').placeholder = '例如 T0000001（合成靶点）';
     const rPresets = $('#reverse-presets');
     if (rPresets) {
@@ -340,21 +388,21 @@ initializePage(async () => {
 
   const firstParam = params.get('first');
   const secondParam = params.get('second');
+  await initPairs(status.data_mode === 'synthetic', !firstParam && !secondParam);
   if (firstParam || secondParam) {
     setMode('compare', false);
-    if (firstParam) {
-      $('#first').value = firstParam.slice(0, 120);
-      $('#first').dataset.resolvedId = /^H\d{7}$/.test(firstParam) ? firstParam : '';
-      $('#first-help').textContent = '已从链接带入';
+    for (const field of ['first', 'second']) setHerbField(field, '', (params.get(field) || '').slice(0, 120));
+    if (firstParam && secondParam) await runCompare();
+    else {
+      await resolveHerb(firstParam ? 'first' : 'second', scopes.compare.begin());
+      remember('compare', { first: firstParam, second: secondParam });
     }
-    if (secondParam) {
-      $('#second').value = secondParam.slice(0, 120);
-      $('#second').dataset.resolvedId = /^H\d{7}$/.test(secondParam) ? secondParam : '';
-      $('#second-help').textContent = '已从链接带入';
-    }
-    if (firstParam && secondParam) {
-      await runCompare();
-    }
+    return;
+  }
+  if (activeMode === 'many' && params.has('herb_ids') && $('#many-form')) {
+    $('#many-herbs').value = params.getAll('herb_ids').join('\n');
+    await runMany();
+    return;
   }
 
   const compoundQ = params.get('q');

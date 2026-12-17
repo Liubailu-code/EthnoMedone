@@ -1,7 +1,8 @@
-import { $, api, pin, contextUrl, node, guarded } from './ui.js';
+import { $, readScope, pin, contextUrl, node, guarded } from './ui.js';
 
 /** Shared herb search & candidate picker; auto-selects when there is a unique exact match. */
 export function herbPicker(onSelect, onReset = () => {}, historical = () => false, getUrlParams = () => ({})) {
+  const scope = readScope();
   let serial = 0;
 
   async function choose(herb, context, generation) {
@@ -20,7 +21,8 @@ export function herbPicker(onSelect, onReset = () => {}, historical = () => fals
     const generation = ++serial;
     onReset();
     $('#herbs').replaceChildren(node('p', '正在查找药材…', 'panel-description'));
-    const out = await api(historical() ? '/api/search' : '/api/graph/herbs', { q: query, limit: 20 });
+    const request = scope.begin();
+    const out = await request(historical() ? '/api/search' : '/api/graph/herbs', { q: query, limit: 20 });
     if (historical()) {
       out.items = out.items.map((item) => ({ item }));
       out.read_context = {};

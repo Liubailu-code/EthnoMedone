@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from app import guards, observability, repository, service, tools
 from app.config import runtime_path
+from app.query_intent import ClarifyQuery, describe_targets, parse_question
 from app.model_adapter import ModelAdapterError, shared_model_adapter
 
 LIMITATIONS = ["当前为筛选后的本地演示子集，未命中不能解释为不存在。", "身份匹配等级不是药效证据；数据库关联不代表临床疗效或因果机制。"]
@@ -129,19 +130,36 @@ def baseline_offline(question, top_k, trace, pool, metadata=None):
 
 
 def offline(question, top_k, trace, pool, metadata=None):
-    if service.backend()=='sqlite-baseline':return baseline_offline(question,top_k,trace,pool,metadata)
-    if re.search(r'InChIKey|身份|匹配等级|证据等级|数据来源|快照|项目范围',question,re.I):
-        call_tool('search_evidence',{'query':question,'limit':top_k},trace,pool)
-        return 'completed',service.METHOD['text']
-    reverse=re.search(r'([TC]\d{7}).*(?:药材|反查)',question,re.I)
+    try:
+        intent = parse_question(question)
+    except ClarifyQuery as exc:
+        return "needs_clarification", str(exc)
+    if intent.targets and intent.comparison:
+        return "needs_clarification", "请分别查询每味药材的靶点。比较工具仅支持共同成分。"
+    method = not (intent.targets or intent.compounds) and re.search(
+        r"InChIKey|身份|匹配等级|证据等级|快照|项目范围", question, re.I
+    )
+    subject = intent.subject
+    names = [n.strip() for n in re.split(r"[和与、及]|\s+and\s+", subject) if n.strip()]
+    if (method and len(question) > 300) or any(len(name) > 300 for name in names):
+        return "needs_clarification", "单个检索词最多 300 个字符，请缩短药材名或改用业务 ID。"
+    if service.backend() == "sqlite-baseline":
+        if intent.summary:
+            return "needs_clarification", "当前历史子集不支持筛选或去重统计，请查询靶点来源记录。"
+        return baseline_offline(question, top_k, trace, pool, metadata)
+    if method:
+        call_tool("search_evidence", {"query": question, "limit": top_k}, trace, pool)
+        return "completed", service.METHOD["text"]
+    reverse = re.search(r"([TC]\d{7}).*(?:药材|反查)", question, re.I)
     if reverse:
-        identifier=reverse[1].upper();tool='reverse_target' if identifier.startswith('T') else 'reverse_compound'
-        out=call_tool(tool,{'target_id' if tool=='reverse_target' else 'compound_id':identifier,'limit':top_k},trace,pool)
-        return 'completed',f"{identifier} 当前版本共有 {out['total']} 条反向关联路径，显示 {len(out['items'])} 条；来源见引用。"
-    comparison=bool(re.search(r'共同|交集|对比|比较|相同|common|compare',question,re.I))
-    subject=re.split(r'有哪些|有什么|有何|的(?:共同|成分|靶点|化合物)|(?:共同|成分|靶点|化合物|数据|来源)',question,maxsplit=1)[0]
-    subject=re.sub(r'^(?:请问|请|查询|检索|比较|对比|关于)\s*','',subject).strip(' ？?，,')
-    names=[n.strip() for n in re.split(r'[和与、及]|\s+and\s+',subject) if n.strip()]
+        if intent.target_filters():
+            return "needs_clarification", "反查暂不支持这些筛选条件，请直接指定药材查询靶点。"
+        identifier = reverse[1].upper()
+        tool = "reverse_target" if identifier.startswith("T") else "reverse_compound"
+        args = {"target_id" if tool == "reverse_target" else "compound_id": identifier, "limit": top_k}
+        out = call_tool(tool, args, trace, pool)
+        return "completed", f"{identifier} 当前版本共有 {out['total']} 条反向关联路径，显示 {len(out['items'])} 条；来源见引用。"
+    comparison = intent.comparison
     if len(names)>2:
         if metadata is not None:
             metadata.update(clarification_query=subject)
@@ -175,10 +193,15 @@ def offline(question, top_k, trace, pool, metadata=None):
             metadata.update(clarification_query=subject)
         return 'needs_clarification','请指定一味药材或用共同成分查询比较两味药材。'
     h=matched[0]
-    if re.search(r'靶点|target',question,re.I):
+    if intent.summary:
+        filters = intent.target_filters()
+        out = call_tool("summarize_herb_targets", {"herb_id": h["id"], "limit": top_k, **filters}, trace, pool)
+        return "completed", describe_targets(h["name"], out, filters)
+    if intent.targets:
         out=call_tool('get_targets',{'herb_id':h['id'],'limit':top_k},trace,pool)
         return 'completed',f"{h['name']}经成分连接的靶点关联路径共 {out['total']} 条，涉及 {out['distinct_targets']} 个不同靶点，显示 {len(out['items'])} 条。数据库关联不能确认作用机制。"
-    if not re.search(r'成分|化合物|compound|ingredient|数据|来源',question,re.I):return 'refused','请明确成分、共同成分或靶点查询范围。'
+    if not intent.compounds:
+        return "refused", "请明确成分、共同成分或靶点查询范围。"
     out=call_tool('get_compounds',{'herb_id':h['id'],'limit':top_k},trace,pool)
     return 'completed',f"当前已发布版本中，{h['name']}收录 {out['total']} 条药材—成分关系。列出其中 {len(out['items'])} 条："+'、'.join(r['item']['name']+'（'+r['item']['id']+'）' for r in out['items'])+'。'
 

@@ -1,6 +1,6 @@
 import {
   $,
-  api,
+  readScope,
   readContext,
   contextUrl,
   node,
@@ -32,7 +32,15 @@ let activeView = VALID_VIEWS.has(urlView) ? urlView : bodyDefault;
 
 let selected = null;
 let generation = 0;
+const queries = { compounds: readScope(), graph: readScope(), paths: readScope(), summary: readScope() };
+const filters = new URLSearchParams(location.search);
+let appliedSource = filters.get('source')?.slice(0, 100) || '';
+$('#graph-source').value = $('#paths-source').value = appliedSource;
 const loadedTabs = { compounds: null, graph: null, paths: null };
+
+function viewParameters() {
+  return { view: activeView !== bodyDefault ? activeView : '', source: appliedSource };
+}
 
 function updateViewTabs(view) {
   if (!VALID_VIEWS.has(view)) return;
@@ -51,13 +59,14 @@ function updateViewTabs(view) {
     history.replaceState(
       null,
       '',
-      contextUrl(location.pathname, { q: selected.id, ...(view !== bodyDefault ? { view } : {}) })
+      contextUrl(location.pathname, { q: selected.id, ...viewParameters() })
     );
   }
 }
 
 function reset() {
   generation++;
+  Object.values(queries).forEach((query) => query.invalidate());
   selected = null;
   loadedTabs.compounds = loadedTabs.graph = loadedTabs.paths = null;
   $('#explore-empty').hidden = false;
@@ -67,7 +76,7 @@ function reset() {
   $('#compounds').replaceChildren();
   $('#local-graph').replaceChildren();
   $('#related').replaceChildren();
-  $('#target-summary').replaceChildren();
+  $('#target-summary')?.replaceChildren();
 }
 
 const COMPOUND_HEADERS = ['化学成分', '编号', '收录来源', '依据溯源'];
@@ -75,11 +84,12 @@ const PATH_HEADERS = ['化学成分', '关联靶点', '来源数据库', '活性
 
 async function loadCompounds(serial) {
   const herb = selected;
+  const request = queries.compounds.begin();
   const context = { ...readContext };
   $('#compounds').replaceChildren(node('p', '正在读取化学成分…', 'panel-description'));
 
   if (pageBackend === 'sqlite-baseline') {
-    const detail = await api('/api/entities/herb/' + encodeURIComponent(herb.id));
+    const detail = await request('/api/entities/herb/' + encodeURIComponent(herb.id));
     if (serial !== generation) return;
     $('#compounds-badge').textContent = String(detail.counts.compounds);
     $('#compounds-badge').hidden = false;
@@ -96,7 +106,7 @@ async function loadCompounds(serial) {
     return;
   }
 
-  const out = await api(`/api/graph/herbs/${encodeURIComponent(herb.id)}/compounds`, { limit: 20 });
+  const out = await request(`/api/graph/herbs/${encodeURIComponent(herb.id)}/compounds`, { limit: 20 });
   if (serial !== generation) return;
 
   $('#compounds-badge').textContent = String(out.total);
@@ -128,12 +138,14 @@ async function loadCompounds(serial) {
 
 async function loadGraph(serial, force = false) {
   if (!selected || pageBackend === 'sqlite-baseline') return;
-  const source = $('#graph-source').value.trim();
+  const source = appliedSource;
   const cacheKey = `${selected.id}|${source}`;
   if (!force && loadedTabs.graph === cacheKey) return;
+  const request = queries.graph.begin();
+  loadedTabs.graph = null;
 
   $('#local-graph').replaceChildren(node('p', '正在绘制关联图谱…', 'panel-description'));
-  const data = await api(`/api/graph/herbs/${encodeURIComponent(selected.id)}/subgraph`, {
+  const data = await request(`/api/graph/herbs/${encodeURIComponent(selected.id)}/subgraph`, {
     source,
     node_limit: 32,
     edge_limit: 60
@@ -151,12 +163,15 @@ async function loadGraph(serial, force = false) {
 
 async function loadPaths(serial, force = false) {
   if (!selected || pageBackend === 'sqlite-baseline') return;
-  const source = $('#paths-source').value.trim();
+  const source = appliedSource;
   const cacheKey = `${selected.id}|${source}`;
   if (!force && loadedTabs.paths === cacheKey) return;
+  const request = queries.paths.begin();
+  loadedTabs.paths = null;
+  $('#paths-badge').hidden = true;
 
   $('#related').replaceChildren(node('p', '正在查询靶点路径…', 'panel-description'));
-  const out = await api(`/api/graph/herbs/${encodeURIComponent(selected.id)}/paths`, { limit: 20, source });
+  const out = await request(`/api/graph/herbs/${encodeURIComponent(selected.id)}/paths`, { limit: 20, source });
   if (serial !== generation) return;
 
   $('#paths-badge').textContent = String(out.distinct_targets);
@@ -208,16 +223,24 @@ async function loadPaths(serial, force = false) {
 
 async function loadTargetSummary(serial) {
   if (!selected || pageBackend === 'sqlite-baseline') return;
+  const request = queries.summary.begin();
+  $('#target-summary').replaceChildren();
+  const source = $('#paths-source').value.trim();
+  if (appliedSource !== source) {
+    throw new Error('请先应用路径来源筛选，再汇总靶点。');
+  }
   const activity_type = $('#target-activity').value.trim();
   const threshold = $('#target-threshold').value.trim();
   if (threshold && !activity_type) throw new Error('填写 nM 阈值时请同时填写活性类型。');
-  const params = { herb_id: selected.id, activity_type, limit: 20 };
+  const params = { herb_id: selected.id, source, activity_type, limit: 20 };
   if (threshold) params.max_exact_value_nm = threshold;
   $('#target-summary').replaceChildren(node('p', '正在汇总靶点与来源…', 'panel-description'));
-  const out = await api('/api/graph/target-summary', params);
+  const out = await request('/api/graph/target-summary', params);
   if (serial !== generation) return;
   const summary = node('div', undefined, 'result-summary-bar');
-  summary.append(node('span', `涉及 ${out.distinct_targets} 个靶点，${out.total} 条成分—靶点关联，来自 ${out.distinct_sources} 个来源`));
+  const shown = out.truncated || out.items.length < out.distinct_targets
+    ? `，按关联记录数显示前 ${out.items.length} 个靶点` : '';
+  summary.append(node('span', `${source ? source + ' · ' : ''}涉及 ${out.distinct_targets} 个靶点，${out.total} 条成分—靶点关联，来自 ${out.distinct_sources} 个来源${shown}`));
   $('#target-summary').replaceChildren(summary);
   if (!out.items.length) {
     $('#target-summary').append(node('p', '当前筛选条件下暂无关联记录。', 'panel-description'));
@@ -238,12 +261,9 @@ async function ensureActiveTabLoaded(serial) {
 }
 
 async function onSelectHerb(herb) {
-  const serial = ++generation;
+  reset();
+  const serial = generation;
   selected = herb;
-  loadedTabs.compounds = loadedTabs.graph = loadedTabs.paths = null;
-  $('#compounds-badge').hidden = true;
-  $('#paths-badge').hidden = true;
-
   $('#explore-empty').hidden = true;
   $('#explore-content').hidden = false;
   $('#detail-title').textContent = herb.name || herb.id;
@@ -268,11 +288,27 @@ document.querySelectorAll('.workspace-tab').forEach((btn) => {
   });
 });
 
+function clearSummary() {
+  queries.summary.invalidate();
+  $('#target-summary')?.replaceChildren();
+}
+
+function applySource(value) {
+  clearSummary();
+  appliedSource = value.trim();
+  $('#graph-source').value = $('#paths-source').value = appliedSource;
+  updateViewTabs(activeView);
+}
+
+for (const id of ['graph-source', 'paths-source', 'target-activity', 'target-threshold']) {
+  $('#' + id)?.addEventListener('input', clearSummary);
+}
+
 $('#graph-options').addEventListener('submit', (e) => {
   e.preventDefault();
   if (!selected) return;
   const serial = generation;
-  $('#paths-source').value = $('#graph-source').value;
+  applySource($('#graph-source').value);
   guarded(e.submitter, () => loadGraph(serial, true));
 });
 
@@ -280,11 +316,11 @@ $('#paths-options').addEventListener('submit', (e) => {
   e.preventDefault();
   if (!selected) return;
   const serial = generation;
-  $('#graph-source').value = $('#paths-source').value;
+  applySource($('#paths-source').value);
   guarded(e.submitter, () => loadPaths(serial, true));
 });
 
-$('#target-summary-options').addEventListener('submit', (e) => {
+$('#target-summary-options')?.addEventListener('submit', (e) => {
   e.preventDefault();
   if (!selected) return;
   guarded(e.submitter, () => loadTargetSummary(generation));
@@ -294,7 +330,7 @@ const picker = herbPicker(
   onSelectHerb,
   reset,
   () => pageBackend === 'sqlite-baseline',
-  () => (activeView !== bodyDefault ? { view: activeView } : {})
+  viewParameters
 );
 
 initializePage(async () => {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 import uuid
 from copy import deepcopy
@@ -10,11 +11,41 @@ from typing import Any, Literal
 from app import graph, hybrid_retrieval, observability, query_embeddings, report_draft, service, tools
 from app.audit import REPORT_RUNNABLE_STATUSES, REPORT_WORKER_ENGINES, AuditConflict, AuditStore, ReportCheckpoint
 from app.guards import inspect_input, inspect_online_input, validate_claims
+from app.query_intent import ClarifyQuery, describe_targets, parse_question
 from app.text_rerank import RerankUnavailable, configured_reranker
 from app.workflow_common import WorkflowConflict, WorkflowError, _digest, _operation_state
 
 ReportTextMode = Literal["lexical", "hybrid", "hybrid-rerank"]
 ReportDraftMode = Literal["deterministic", "llm"]
+
+
+def _report_intent(question):
+    try:
+        intent = parse_question(question)
+    except ClarifyQuery as exc:
+        raise WorkflowError(str(exc)) from exc
+    if service.backend() == "sqlite-baseline" and (intent.targets or intent.comparison):
+        raise WorkflowError("历史子集报告仅支持药材与成分清单，请使用图数据库进行靶点统计或共同成分分析。")
+    return intent
+
+
+def _compound_records(result):
+    """Match each displayed name to its own source, independent of evidence ordering."""
+    rows = result.get("items", result.get("herb", {}).get("compounds", []))
+    by_relation = {
+        entry.get("record", {}).get("assertion_id") or entry["id"]: entry
+        for entry in result.get("citations", [])[1:]
+    }
+    records = []
+    for row in rows:
+        item = row.get("item", row)
+        name = item.get("name") or item["id"]
+        relation = row.get("relation_id") or f"hc:{result['herb']['id']}:{item['id']}"
+        doc = by_relation.get(relation)
+        if not doc or name not in doc.get("text", ""):
+            raise WorkflowError("缺少能核对成分名称的关系证据，请检查所选版本。")
+        records.append({"id": item["id"], "name": name, "citation_id": doc["id"]})
+    return records
 
 
 class ResearchReportWorkflow:
@@ -92,6 +123,7 @@ class ResearchReportWorkflow:
         input_guard = inspect_online_input if draft_mode == "llm" or text_mode != "lexical" else inspect_input
         if not input_guard(question).allowed:
             raise WorkflowError("question is outside the research report scope")
+        _report_intent(question)
         subjects = self._subjects(subjects or [])
         if engine != "deterministic" and engine not in REPORT_WORKER_ENGINES:
             raise WorkflowError("Unknown report engine")
@@ -487,59 +519,71 @@ class ResearchReportWorkflow:
         if state["candidates"]:
             return
         entities = {entity["id"]: entity for entity in state["entities"]}
+        intent = _report_intent(state["question"])
+        requested = set(re.findall(r"H[0-9]{7}", state["question"].upper()))
+        if requested - entities.keys():
+            raise WorkflowError("问题中的药材 ID 与已选主体不符，请核对后重新提交。")
+        if not requested and intent.subject and re.search(r"有哪些|有什么|有几个", state["question"]):
+            known = {name.casefold() for name in state["subjects"]}
+            for entity in entities.values():
+                known.update(str(entity.get(key) or "").casefold() for key in ("name", "latin_name"))
+            if any(name.strip().casefold() not in known for name in re.split(r"[和与、及]", intent.subject)):
+                raise WorkflowError("问题中的名称与已选主体不符，请使用已选药材名称或业务 ID。")
+        if intent.comparison and len(entities) < 2:
+            raise WorkflowError("比较需要至少两味不同药材。")
+        include_common = intent.comparison and intent.compounds
+        paths = intent.targets and "路径" in state["question"]
+        state["query_scope"] = {
+            "compounds": intent.compounds, "common_compounds": include_common,
+            "targets": intent.targets, "paths": paths, "target_filters": intent.target_filters(),
+        }
         state["entity_citations"] = {}
         state["entity_analysis"] = {}
-        compound_results = []
+        # An overview preserves both evidence channels. Specific questions
+        # gather only the requested relations, never unfiltered substitutes.
+        overview = not (intent.compounds or intent.targets)
         for herb_id in entities:
             citation_ids = []
-            for name, limit in (("get_compounds", 20), ("get_targets", 10)):
-                result = self._call(state, audits, name, {"herb_id": herb_id, "limit": limit})
+            analysis = {}
+            if overview or intent.compounds:
+                result = self._call(state, audits, "get_compounds", {"herb_id": herb_id, "limit": 20})
                 citation_ids.extend(item["id"] for item in result.get("citations", []))
-                if name == "get_compounds":
-                    compound_results.append(result)
-                    state["entity_analysis"][herb_id] = {
-                        "compound_total": result.get("total", result.get("herb", {}).get("compound_count")),
-                    }
-                else:
-                    state["entity_analysis"].setdefault(herb_id, {}).update({
-                        "target_total": result.get("total"),
-                        "distinct_targets": result.get("distinct_targets"),
-                    })
+                analysis["compound_total"] = result.get("total", result.get("herb", {}).get("compound_count"))
+                if intent.compounds and not include_common:
+                    if analysis["compound_total"] is None or not citation_ids:
+                        raise WorkflowError("当前版本缺少成分计数凭据。")
+                    analysis["compound_count_id"] = citation_ids[0]
+                    analysis["compound_records"] = _compound_records(result)
+            if overview or paths:
+                result = self._call(state, audits, "get_targets", {"herb_id": herb_id, "limit": 10})
+                ids = [row["id"] for row in result.get("citations", [])]
+                citation_ids.extend(ids)
+                analysis.update(target_total=result.get("total"), distinct_targets=result.get("distinct_targets"))
+                if paths:
+                    if not ids or analysis["target_total"] is None:
+                        raise WorkflowError("当前版本缺少靶点路径计数凭据。")
+                    analysis["path_count_id"] = ids[0]
+            elif intent.targets:
+                summary = self._call(state, audits, "summarize_herb_targets",
+                                     {"herb_id": herb_id, "limit": 20, **intent.target_filters()})
+                ids = [row["id"] for row in summary.get("citations", [])]
+                if not ids or "distinct_targets" not in summary:
+                    raise WorkflowError("当前版本缺少指定筛选条件的靶点统计凭据。")
+                analysis.update({key: summary[key] for key in
+                                 ("total", "distinct_targets", "distinct_sources", "items", "sources")})
+                analysis.update(target_total=summary["total"], citation_ids=ids)
+                citation_ids.extend(ids)
+            state["entity_analysis"][herb_id] = analysis
             state["entity_citations"][herb_id] = list(dict.fromkeys(citation_ids))
-        # A graph-backed compound result carries the pinned context. Use that
-        # signal to expose the existing bounded multi-herb analysis without
-        # changing the historical SQLite fixtures or their tool contract.
-        wants_common = any(token in state["question"].casefold() for token in ("共同", "交集", "对比", "比较", "common"))
-        wants_targets = any(token in state["question"].casefold() for token in ("靶点", "target", "活性", "ic50", "ki"))
-        if (wants_common and len(entities) >= 2 and compound_results
-                and state["tool_calls"] < self.max_tool_calls
-                and all(item.get("read_context") for item in compound_results)):
-            common = self._call(
-                state,
-                audits,
-                "compare_many_herbs",
-                {"herb_ids": list(entities), "limit": 20},
-            )
+        if include_common:
+            common = self._call(state, audits, "compare_many_herbs", {"herb_ids": list(entities), "limit": 20})
+            if not common.get("citations"):
+                raise WorkflowError("当前版本缺少共同成分计数凭据。")
             state["common_compounds"] = {
                 key: common[key] for key in ("items", "total", "truncated", "read_context") if key in common
             }
-            state["common_compounds"]["citation_ids"] = [row["id"] for row in common.get("citations", [])]
-        if (wants_targets and compound_results and state["tool_calls"] + len(entities) <= self.max_tool_calls
-                and all(item.get("read_context") for item in compound_results)):
-            for herb_id in entities:
-                summary = self._call(
-                    state,
-                    audits,
-                    "summarize_herb_targets",
-                    {"herb_id": herb_id, "limit": 20},
-                )
-                state["entity_analysis"].setdefault(herb_id, {}).update({
-                    key: summary[key] for key in ("total", "distinct_targets", "distinct_sources", "items", "sources")
-                    if key in summary
-                })
-                ids = [row["id"] for row in summary.get("citations", [])]
-                if ids:
-                    state["entity_analysis"][herb_id]["citation_ids"] = ids
+            state["common_compounds"]["citation_ids"] = [row["id"] for row in common["citations"]]
+
     @staticmethod
     def _review_hash(state, gate):
         material = (
@@ -552,6 +596,9 @@ class ResearchReportWorkflow:
             if gate == "scope"
             else state["report"]
         )
+        if gate == "scope" and "query_scope" in state:
+            material.update(query_scope=state["query_scope"], entity_analysis=state["entity_analysis"],
+                            common_compounds=state.get("common_compounds"))
         approval = {"material": material, "release_id": state["release_id"], "read_context": state["read_context"]}
         if state.get("include_reviewed_text"):
             appendix = state["reviewed_text"] if gate == "scope" else state["report"]["reviewed_text"]
@@ -651,18 +698,35 @@ class ResearchReportWorkflow:
             # receipt so the numbers remain tied to the pinned release.
             for entity in state.get("entities", []):
                 analysis = state.get("entity_analysis", {}).get(entity["id"], {})
-                citation_ids = analysis.get("citation_ids", [])
-                if citation_ids and analysis.get("distinct_targets") is not None:
+                name = entity.get("name", entity["id"])
+                if analysis.get("compound_count_id"):
                     claims.append({
-                        "text": (f"{entity.get('name', entity['id'])}涉及 {analysis['distinct_targets']} 个靶点，"
-                                 f"有记录的来源 {analysis.get('distinct_sources', 0)} 个。"),
-                        "citation_ids": citation_ids[:1],
+                        "text": f"{name}收录 {analysis['compound_total']} 条药材—成分关系。",
+                        "citation_ids": [analysis["compound_count_id"]],
+                    })
+                    for record in analysis["compound_records"]:
+                        claims.append({
+                            "text": f"{name}的成分包括 {record['name']}。",
+                            "citation_ids": [record["citation_id"]],
+                        })
+                    if analysis["compound_total"] > len(analysis["compound_records"]):
+                        limitations.append(f"{name}仅列出本页成分，完整清单请在药材页继续翻页。")
+                if analysis.get("path_count_id"):
+                    claims.append({
+                        "text": f"{name}涉及 {analysis['target_total']} 条靶点关联路径。",
+                        "citation_ids": [analysis["path_count_id"]],
+                    })
+                if analysis.get("citation_ids") and analysis.get("distinct_targets") is not None:
+                    claims.append({
+                        "text": describe_targets(name, analysis, state.get("query_scope", {}).get("target_filters", {})),
+                        "citation_ids": analysis["citation_ids"][:1],
                     })
             common = state.get("common_compounds", {})
             if common.get("citation_ids") and common.get("total") is not None:
                 names = "与".join(entity.get("name", entity["id"]) for entity in state.get("entities", []))
+                items = "、".join(f"{row['id']} {row.get('name') or ''}"[:140] for row in common.get("items", []))
                 claims.append({
-                    "text": f"{names}共有 {common['total']} 个共同成分。",
+                    "text": f"{names}共有 {common['total']} 个共同成分。" + (f"本页包括 {items}。" if items else ""),
                     "citation_ids": common["citation_ids"][:1],
                 })
         payload = {"claims": claims, "limitations": limitations}
@@ -677,7 +741,8 @@ class ResearchReportWorkflow:
         drafting = state.get("draft_generation")
         evidence = {item["id"]: item for item in state["evidence"] if isinstance(item, dict) and item.get("id")}
         checked, used, violations = validate_claims(
-            payload, evidence, tool_results=state.get("trace", []), extractive_only=bool(drafting)
+            payload, evidence, tool_results=[*state.get("trace", []), {"items": state.get("entities", [])}],
+            extractive_only=bool(drafting),
         )
         if violations:
             state["error"] = ";".join(violations)
@@ -691,6 +756,8 @@ class ResearchReportWorkflow:
             "read_context": state["read_context"],
             "generated_at": time.time(),
         }
+        if state.get("query_scope"):
+            state["report"]["query_scope"] = state["query_scope"]
         if state.get("entity_analysis"):
             state["report"]["entity_analysis"] = state["entity_analysis"]
         if state.get("common_compounds"):

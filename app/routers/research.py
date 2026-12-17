@@ -84,10 +84,11 @@ def retrieve_reviewed(body: hybrid_retrieval.RetrievalRequest, ctx: dict = Depen
 
 
 @router.post("/api/ask", dependencies=[Depends(research_capacity)])
-def ask(body: AskRequest, audit_store: AuditDep):
+def ask(body: AskRequest, audit_store: AuditDep, ctx: dict = Depends(read_versions)):
     if not body.question.strip():
         raise HTTPException(422, "请输入问题")
-    result = agent.ask(body.question.strip(), body.mode, body.top_k)
+    with service.request_scope({key: value for key, value in ctx.items() if value} or None):
+        result = agent.ask(body.question.strip(), body.mode, body.top_k)
     audit_store.record_research(result)
     return result
 

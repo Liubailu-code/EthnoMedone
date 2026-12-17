@@ -50,28 +50,25 @@
         <form id="compare-form">
           <div class="pair">
             <label>第一味药材
-              <input aria-describedby="first-help" id="first" value="黄芩" data-resolved-id="H0003668" data-resolved-name="黄芩" placeholder="输入药材名或编号" maxlength="120" required autocomplete="off">
+              <input aria-describedby="first-help" id="first" placeholder="输入药材名或编号" maxlength="120" required autocomplete="off">
             </label>
             <button id="swap-herbs" class="swap-btn" type="button" title="交换两味药材" aria-label="交换两味药材">⇄</button>
             <label>第二味药材
-              <input aria-describedby="second-help" id="second" value="黄连" data-resolved-id="H0001115" data-resolved-name="黄连" placeholder="输入药材名或编号" maxlength="120" required autocomplete="off">
+              <input aria-describedby="second-help" id="second" placeholder="输入药材名或编号" maxlength="120" required autocomplete="off">
             </label>
             <button type="submit">开始对比 <span>↗</span></button>
           </div>
         </form>
         <div id="compare-presets" class="preset-bar">
           <span>快捷配伍</span>
-          <button type="button" class="preset-chip" data-pair="H0003668:黄芩|H0001115:黄连">黄芩 × 黄连</button>
-          <button type="button" class="preset-chip" data-pair="H0001882:人参|H0003799:黄芪">人参 × 黄芪</button>
-          <button type="button" class="preset-chip" data-pair="H0002463:当归|H0001779:川芎">当归 × 川芎</button>
         </div>
         <div class="comparison-candidates">
           <div>
-            <p id="first-help" class="panel-description">已选：黄芩（H0003668）</p>
+            <p id="first-help" class="panel-description">请输入药材名称或编号</p>
             <div id="first-candidates"></div>
           </div>
           <div>
-            <p id="second-help" class="panel-description">已选：黄连（H0001115）</p>
+            <p id="second-help" class="panel-description">请输入药材名称或编号</p>
             <div id="second-candidates"></div>
           </div>
         </div>

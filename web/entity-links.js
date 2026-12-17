@@ -1,7 +1,9 @@
+import { withProfile } from './ui.js';
+
 /** One detail URL contract shared by search, lists, comparisons and graph nodes. */
 export function entityUrl(kind,id,context={}) {
   const params=new URLSearchParams({type:kind,id});
-  for(const [key,value]of Object.entries(context||{}))if(typeof value==='string'&&value)params.set(key,value);
+  for(const [key,value]of Object.entries(withProfile(context)||{}))if(typeof value==='string'&&value)params.set(key,value);
   return '/entity.html?'+params;
 }
 export function entityLink(kind,item,context={},label) {

@@ -17,13 +17,22 @@ export function pin(context) {
   }
 }
 
-export function contextUrl(path, parameters = {}, context = readContext) {
-  const merged = {};
-  for (const [key, value] of Object.entries({ ...(context || {}), ...(parameters || {}) })) {
-    if (value !== undefined && value !== null && value !== '') merged[key] = value;
+export function withProfile(context) {
+  if (readContext.profile_release_id && context?.core_release_id === readContext.core_release_id) {
+    return { ...context, profile_release_id: readContext.profile_release_id };
   }
-  const query = new URLSearchParams(merged).toString();
-  return query ? `${path}?${query}` : path;
+  return context;
+}
+
+export function contextUrl(path, parameters = {}, context = readContext) {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries({ ...(withProfile(context) || {}), ...(parameters || {}) })) {
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (item !== undefined && item !== null && item !== '') query.append(key, item);
+    }
+  }
+  const encoded = query.toString();
+  return encoded ? `${path}?${encoded}` : path;
 }
 
 export function node(tag, text, className) {
@@ -50,6 +59,24 @@ export async function api(path, parameters = {}) {
     throw new Error(typeof data.detail === 'string' ? data.detail : '查询未能完成，请检查输入条件或服务状态。');
   }
   return data;
+}
+
+// A new request (or edit) invalidates both successful and failed responses in this view.
+export function readScope() {
+  let revision = 0;
+  const invalidate = () => ++revision;
+  function begin() {
+    const ticket = invalidate();
+    const context = { ...readContext };
+    return async (path, parameters) => {
+      const out = await api(path, { ...parameters, ...context }).catch((error) => {
+        if (ticket === revision) throw error;
+      });
+      if (ticket !== revision) throw new DOMException('查询已更新', 'AbortError');
+      return out;
+    };
+  }
+  return { begin, invalidate };
 }
 
 export function table(headers, rows) {
@@ -117,6 +144,7 @@ export async function guarded(button, fn) {
     }
     return await fn();
   } catch (error) {
+    if (error.name === 'AbortError') return;
     if (errorEl) {
       errorEl.textContent = error.message;
       errorEl.hidden = false;
@@ -136,10 +164,25 @@ export function nextPage(container, result, path, parameters, headers, mapRow) {
   const actions = node('div', undefined, 'table-more-row');
   const more = node('button', '加载更多记录', 'button secondary');
   more.type = 'button';
+  const table = container.querySelector(':scope > .table-wrap');
+  const context = { ...result.read_context };
   let cursor = result.next_cursor;
   more.addEventListener('click', () =>
     guarded(more, async () => {
-      const out = await api(path, { ...parameters, ...result.read_context, after: cursor });
+      const after = cursor;
+      const current = () => actions.isConnected && table?.parentNode === container && cursor === after;
+      if (!after || !current()) return;
+      let out;
+      try {
+        out = await api(path, { ...parameters, ...context, after });
+      } catch (error) {
+        if (current()) throw error;
+        return;
+      }
+      if (!current()) return;
+      if (Object.keys(context).some((key) => out.read_context?.[key] !== context[key])) {
+        throw new Error('分页版本已变化，请重新查询。');
+      }
       appendTableRows(container, headers, out.items.map((item) => mapRow(item, out)), false);
       cursor = out.next_cursor;
       actions.hidden = !cursor;
@@ -176,7 +219,11 @@ export function candidates(container, result, onChoose, entityLabel = '条目') 
 export async function initGraph() {
   const requested = { ...readContext };
   const data = await api('/api/graph/status');
-  pin(Object.keys(requested).length ? { ...data.read_context, ...requested } : data.read_context);
+  const keys = ['core_release_id', 'evidence_release_id', 'identity_release_id'];
+  if (Object.keys(requested).length && !keys.every((key) => requested[key])) {
+    throw new Error('链接缺少完整的核心、证据与名称索引版本，请重新打开实体或使用无版本链接。');
+  }
+  pin(requested.core_release_id ? requested : data.read_context);
   if (!data.ready) throw new Error('图谱数据尚未就绪，请检查数据服务配置。');
   const statusEl = $('#status');
   if (statusEl) {
@@ -198,7 +245,7 @@ export function initializePage(fn) {
     controls.forEach((b) => (b.disabled = false));
     const errorEl = $('#error');
     const statusEl = $('#status');
-    if (errorEl && !errorEl.hidden && statusEl) {
+    if (errorEl && !errorEl.hidden && statusEl && !statusEl.dataset.mode) {
       statusEl.textContent = '连接异常，请查看提示';
       statusEl.dataset.mode = 'error';
     }

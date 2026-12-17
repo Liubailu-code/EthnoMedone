@@ -367,7 +367,8 @@ def test_shared_sqlite_store_does_not_confuse_workflow_types(tmp_path):
     with pytest.raises(WorkflowError, match="different workflow"):
         report.start("Research evidence", operation_key="ingest")
     with pytest.raises(WorkflowError, match="unknown ingestion"):
-        ingestion.reject(report_run["run_id"], reviewer="reviewer", reason="test")
+        ingestion.reject(report_run["run_id"], reviewer="reviewer", reason="test",
+                         version=ingest_run["version"], content_hash=ingest_run["content_hash"])
 
 
 def test_report_event_routes_use_configured_store(store_factory, monkeypatch, tmp_path):

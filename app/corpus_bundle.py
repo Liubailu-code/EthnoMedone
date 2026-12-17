@@ -5,6 +5,7 @@ import json
 from collections import Counter
 from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from app.corpus import REVIEW_STATUS, SOURCE_SUFFIXES, VERSION, encode, extract, portable_source, sha256, stable_id
 from app.graph_bundle import file_hash
@@ -15,8 +16,8 @@ FORMAT = "ethnomedone-local-corpus-staging-v1"
 
 def build_bundle(source: Path, output: Path) -> dict:
     source = source.resolve(strict=True)
-    output = output.resolve()
-    if output == source or (source.is_dir() and output.is_relative_to(source)):
+    target = output.resolve()
+    if target == source or (source.is_dir() and target.is_relative_to(source)):
         raise ValueError("bundle output must be separate from the source")
     files = ([source] if source.is_file() else
              sorted(p for p in source.rglob("*") if p.is_file() and p.suffix.lower() in SOURCE_SUFFIXES))
@@ -33,8 +34,22 @@ def _extract_file(source: Path, path: Path):
 
 
 def write_bundle(output: Path, sources, *, pdf_source: dict | None = None) -> dict:
-    """Serialize trusted extractor output using the common staging format."""
-    output.mkdir(parents=True, exist_ok=False)
+    """Only expose a complete verified bundle, even if extraction is interrupted."""
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output.parent, prefix=".corpus-") as folder:
+        candidate = Path(folder) / "bundle"
+        candidate.mkdir()
+        _serialize_bundle(candidate, sources, pdf_source=pdf_source)
+        manifest = verify_bundle(candidate)
+        if output.exists() or output.is_symlink():
+            raise FileExistsError(output)
+        candidate.rename(output)
+        return manifest
+
+
+def _serialize_bundle(output: Path, sources, *, pdf_source: dict | None) -> None:
     counts = Counter()
     source_count = empty_sources = 0
     with ExitStack() as stack:
@@ -64,7 +79,6 @@ def write_bundle(output: Path, sources, *, pdf_source: dict | None = None) -> di
         manifest["pdf_source"] = pdf_source
     manifest["bundle_id"] = stable_id("corpus", manifest)
     (output / "manifest.json").write_bytes(encode(manifest) + b"\n")
-    return manifest
 
 
 def verify_bundle(folder: Path) -> dict:

@@ -10,16 +10,17 @@ from app.text_release import CorpusReview
 from app.dependencies import AuditDep, IngestionDep
 from app.relation_review import RelationReviewStore, ReviewDecision
 from app.settings import env_text
-from app.workflows import WorkflowError
+from app.workflows import WorkflowConflict, WorkflowError
 
 router = APIRouter()
 
 
 class ApprovalRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     reviewer: str = Field(min_length=1, max_length=120)
-    content_hash: str | None = Field(default=None, max_length=128)
-    reason: str | None = Field(default=None, max_length=500)
+    content_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    version: int = Field(strict=True, ge=0)
+    reason: str | None = Field(default=None, min_length=1, max_length=500)
 
 
 class IngestionRequest(BaseModel):
@@ -46,6 +47,7 @@ def _ingestion_summary(state: dict) -> dict:
     return {
         "run_id": state["run_id"],
         "status": state["status"],
+        "version": state["version"],
         "chunk_count": len(chunks),
         "restricted_chunk_count": sum(chunk.get("safety_class") == "clinical_restricted" for chunk in chunks),
         "content_hash": state.get("content_hash"),
@@ -79,11 +81,12 @@ def stage_ingestion(ingestion_workflow: IngestionDep, body: IngestionRequest):
 def approve_ingestion(ingestion_workflow: IngestionDep, reviewer: OperatorDep, run_id: str, body: ApprovalRequest):
     _ingestion_root()
     try:
-        if body.reason:
-            return _ingestion_summary(
-                ingestion_workflow.reject(run_id, reviewer=reviewer or body.reviewer, reason=body.reason)
-            )
-        return _ingestion_summary(ingestion_workflow.approve(run_id, reviewer=reviewer or body.reviewer))
+        review = {"reviewer": reviewer or body.reviewer, "content_hash": body.content_hash, "version": body.version}
+        if body.reason is not None:
+            return _ingestion_summary(ingestion_workflow.reject(run_id, **review, reason=body.reason))
+        return _ingestion_summary(ingestion_workflow.approve(run_id, **review))
+    except WorkflowConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     except WorkflowError as exc:
         raise HTTPException(422, str(exc)) from exc
 

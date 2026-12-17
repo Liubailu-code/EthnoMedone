@@ -9,7 +9,7 @@ import pytest
 from app.audit import AuditStore
 from app.guards import inspect_input, validate_claims
 from app.model_adapter import BudgetExceeded, CircuitOpen, ModelAdapter, ModelConfig, ModelAdapterError
-from app.workflows import IngestionWorkflow, ResearchReportWorkflow
+from app.workflows import IngestionWorkflow, ResearchReportWorkflow, WorkflowConflict
 
 
 def test_guards_reject_clinical_and_validate_citations():
@@ -198,8 +198,10 @@ def test_report_workflow_is_idempotent_and_two_gate(monkeypatch, tmp_path):
     store = AuditStore(tmp_path / "audit.sqlite")
     workflow = ResearchReportWorkflow(store)
     first = workflow.start("黄芩的科研证据", subjects=["黄芩"], operation_key="demo")
-    second = workflow.start("不同问题", subjects=["黄连"], operation_key="demo")
+    second = workflow.start(" 黄芩的科研证据 ", subjects=[" 黄芩 "], operation_key="demo")
     assert first["run_id"] == second["run_id"]
+    with pytest.raises(WorkflowConflict):
+        workflow.start("不同问题", subjects=["黄连"], operation_key="demo")
     state = workflow.advance(first["run_id"], clarification=["黄芩"])
     assert state["status"] == "gathering"
     state = workflow.advance(first["run_id"])
@@ -223,5 +225,6 @@ def test_ingestion_chunking_and_duplicate_stage(tmp_path):
     second = workflow.stage(source)
     assert first["run_id"] == second["run_id"]
     assert first["status"] == "waiting_review" and first["chunks"]
-    approved = workflow.approve(first["run_id"], reviewer="reviewer")
+    approved = workflow.approve(first["run_id"], reviewer="reviewer",
+                                version=first["version"], content_hash=first["content_hash"])
     assert approved["status"] == "ready_to_publish"

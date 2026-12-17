@@ -14,6 +14,7 @@ from typing import Any
 from app.settings import env_text
 from app.config import runtime_path
 from app.postgres_events import notify
+from app.workflow_common import _digest
 
 
 def _json(value: Any) -> str:
@@ -351,6 +352,25 @@ class AuditStore:
             if event is not None:
                 self._append_event(db, run_id, *event)
 
+    def transition_ingestion(self, state: dict, *, version: int, event: dict) -> None:
+        """Record the first decision and its event only on the reviewed checkpoint."""
+        run_id, approval = state["run_id"], state["approval"]
+        with self._transaction(write=True) as db:
+            changed = self._execute(db, """UPDATE workflow_runs
+                SET state_json=?, status=?, updated_at=?, version=version+1
+                WHERE run_id=? AND workflow='ingestion' AND status='waiting_review' AND version=?""",
+                (_json(state), state["status"], time.time(), run_id, version))
+            if changed.rowcount != 1:
+                raise AuditConflict("Ingestion checkpoint changed")
+            inserted = self._execute(db, """INSERT INTO approvals
+                (run_id,gate,decision,content_hash,release_id,reviewer,created_at)
+                VALUES (?, 'ingestion', ?, ?, ?, ?, ?) ON CONFLICT (run_id,gate) DO NOTHING""",
+                (run_id, approval["decision"], approval["content_hash"], approval["release_id"],
+                 approval["reviewer"], time.time()))
+            if inserted.rowcount != 1:
+                raise AuditConflict("Ingestion decision was already recorded")
+            self._append_event(db, run_id, approval["decision"], event)
+
     def require_report_approval(self, state: dict, approval: dict) -> None:
         """Recheck committed consent before sending approved material outside the process."""
         with self._transaction() as db:
@@ -449,6 +469,8 @@ class AuditStore:
 
     def approve(self, *, run_id: str, gate: str, decision: str, content: Any,
                 release_id: str, reviewer: str) -> dict[str, Any]:
+        if gate == "ingestion":
+            raise AuditConflict("Ingestion decisions require a reviewed checkpoint")
         digest = hashlib.sha256(_json(content).encode("utf-8")).hexdigest()
         with self._transaction(write=True) as db:
             self._execute(db, """
@@ -465,7 +487,10 @@ class AuditStore:
         with self._transaction() as db:
             row = self._execute(db, "SELECT decision,content_hash,release_id FROM approvals WHERE run_id=? AND gate=?",
                                 (run_id, gate)).fetchone()
-        return bool(row and row["decision"] == "approved" and row["content_hash"] == digest and row["release_id"] == release_id)
+        if not row or row["decision"] != "approved" or row["release_id"] != release_id:
+            return False
+        # Historical ingestion approvals used the compact JSON audit digest.
+        return row["content_hash"] == digest or (gate == "ingestion" and row["content_hash"] == _digest(content))
 
 
 def report_position(state: dict, version: int) -> dict:

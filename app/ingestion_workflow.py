@@ -4,11 +4,11 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from app.audit import AuditStore
+from app.audit import AuditConflict, AuditStore
 from app.corpus import VERSION as CORPUS_VERSION
 from app.corpus import extract
 from app.corpus_bundle import write_bundle
-from app.workflow_common import WorkflowError, _digest, _operation_state
+from app.workflow_common import WorkflowConflict, WorkflowError, _digest, _operation_state
 from app.config import runtime_path
 from app import text_release, service
 
@@ -30,7 +30,7 @@ class IngestionWorkflow:
         operation_key = operation_key or f"ingest:{CORPUS_VERSION}:{_digest([path.name, digest])}"
         existing = self.store.get_run_by_operation(operation_key)
         if existing:
-            return _operation_state(existing, self.name)
+            return {**_operation_state(existing, self.name), "version": existing["version"]}
         run_id = uuid.uuid4().hex
         state = {
             "run_id": run_id,
@@ -52,7 +52,7 @@ class IngestionWorkflow:
             content_hash=digest,
         )
         if stored["run_id"] != run_id:
-            return _operation_state(stored, self.name)
+            return {**_operation_state(stored, self.name), "version": stored["version"]}
         try:
             pairs = list(extract(raw, path.name))
             if not pairs:
@@ -71,14 +71,16 @@ class IngestionWorkflow:
             state["status"] = "failed"
             state["error"] = "invalid_or_empty_corpus"
             self.store.update_run(run_id, state, status="failed", event=("staging_failed", {"error": state["error"]}))
-        return state
+        return {**state, "version": stored["version"] + 1}
 
     def publish_text(self, run_id: str, review: text_release.CorpusReview, *, expected_current: str | None = None) -> dict[str, Any]:
         stored = self.store.get_run(run_id)
         if not stored or stored["workflow"] != self.name:
             raise WorkflowError("unknown ingestion run")
         state = stored["state"]
-        if state.get("status") != "ready_to_publish":
+        if (state.get("status") != "ready_to_publish" or stored["status"] != "ready_to_publish"
+                or not self.store.approval_valid(run_id=run_id, gate="ingestion",
+                                                 content=state["chunks"], release_id="staging")):
             raise WorkflowError("ingestion run is not approved for text publication")
         if service.backend() != "neo4j":
             raise WorkflowError("text publication requires the Neo4j backend")
@@ -96,43 +98,37 @@ class IngestionWorkflow:
         self.store.update_run(run_id, state, status=state["status"], event=("text_published", {
             "text_release_id": result["release_id"], "counts": result.get("counts", {})
         }))
-        return state
+        return {**state, "version": stored["version"] + 1}
 
-    def approve(self, run_id: str, *, reviewer: str) -> dict[str, Any]:
+    def approve(self, run_id: str, *, reviewer: str, version: int, content_hash: str) -> dict[str, Any]:
+        return self._decide(run_id, reviewer=reviewer, version=version, content_hash=content_hash, reason=None)
+
+    def reject(self, run_id: str, *, reviewer: str, version: int, content_hash: str, reason: str) -> dict[str, Any]:
+        if not reason or not reason.strip():
+            raise WorkflowError("a rejection reason is required")
+        return self._decide(run_id, reviewer=reviewer, version=version, content_hash=content_hash, reason=reason[:500])
+
+    def _decide(self, run_id: str, *, reviewer: str, version: int, content_hash: str,
+                reason: str | None) -> dict[str, Any]:
         stored = self.store.get_run(run_id)
         if not stored or stored["workflow"] != self.name:
             raise WorkflowError("unknown ingestion run")
         state = stored["state"]
-        if state.get("status") != "waiting_review":
-            raise WorkflowError("ingestion run is not waiting for review")
-        approval = self.store.approve(
-            run_id=run_id,
-            gate="ingestion",
-            decision="approved",
-            content=state["chunks"],
-            release_id="staging",
-            reviewer=reviewer,
-        )
-        state["approval"] = approval
-        state["status"] = "ready_to_publish"
-        self.store.update_run(run_id, state, status=state["status"])
-        self.store.append_event(run_id, "approved", {"chunk_count": len(state["chunks"])})
-        return state
-
-    def reject(self, run_id: str, *, reviewer: str, reason: str) -> dict[str, Any]:
-        stored = self.store.get_run(run_id)
-        if not stored or stored["workflow"] != self.name:
-            raise WorkflowError("unknown ingestion run")
-        state = stored["state"]
-        state.update(status="rejected", rejection_reason=reason[:500])
-        self.store.approve(
-            run_id=run_id,
-            gate="ingestion",
-            decision="rejected",
-            content=state.get("chunks"),
-            release_id="staging",
-            reviewer=reviewer,
-        )
-        self.store.update_run(run_id, state, status="rejected")
-        self.store.append_event(run_id, "rejected", {"reason": reason[:500]})
-        return state
+        if (stored["status"] != "waiting_review" or state.get("status") != "waiting_review"
+                or state.get("run_id") != run_id or stored["version"] != version
+                or state.get("content_hash") != content_hash or _digest(state["chunks"]) != content_hash):
+            raise WorkflowConflict("ingestion checkpoint changed, reload and review the staged content")
+        decision = "approved" if reason is None else "rejected"
+        state["approval"] = {
+            "run_id": run_id, "gate": "ingestion", "decision": decision, "reviewer": reviewer,
+            "content_hash": content_hash, "release_id": "staging", "version": version,
+        }
+        state["status"] = "ready_to_publish" if reason is None else "rejected"
+        event = {"version": version, "content_hash": content_hash, "chunk_count": len(state["chunks"])}
+        if reason is not None:
+            state["rejection_reason"] = event["reason"] = reason
+        try:
+            self.store.transition_ingestion(state, version=version, event=event)
+        except AuditConflict as exc:
+            raise WorkflowConflict(str(exc)) from exc
+        return {**state, "version": version + 1}

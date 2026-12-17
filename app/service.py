@@ -7,6 +7,7 @@ from contextvars import ContextVar
 from app import graph, evidence, entity_resolution, repository, retrieval
 from app.read_context import resolve
 
+MAX_CITATION_ID = 5000
 _current=ContextVar('read_context',default=None)
 _snapshot_kind=ContextVar('snapshot_kind',default=None)
 
@@ -68,13 +69,36 @@ def pointer(prefix,payload):
     return prefix+':'+base64.urlsafe_b64encode(json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode()).decode().rstrip('=')
 
 
-def source_document(row,release):
-    r=row['record'];a=row['assertion'];o=row.get('observation') or {}
-    activity=' '.join(str(o.get(k,'')) for k in ['activity_type','activity_relation','activity_value','activity_unit'])
-    text=f"{row.get('subject_name') or row['subject_id']} → {row.get('object_name') or row['object_id']}；来源 {r.get('source')}；定位 {r.get('source_path')}；记录 {r.get('csv_record',r.get('source_key','聚合记录'))}；活性 {activity}。导入状态不是科研审核，聚合记录不是单次实验。"
-    return dict(id=pointer('g',{'release':release,'record':r['id']}),title='关系来源 · '+str(r.get('source')),text=text,
-        source=r.get('source'),source_locator=str(r.get('source_path') or '')+' #'+str(r.get('csv_record') or 'aggregate'),entity_id=row['subject_id'],source_version=release,identity_level='not_applicable',
-        core_release_id=a.get('core_release_id'),record=r,observation=row.get('observation'))
+def source_document(row, release):
+    record = row["record"]
+    assertion = row["assertion"]
+    kind = record.get("record_kind")
+    subject = row.get("subject_name") or row["subject_id"]
+    target = row.get("object_name") or row["object_id"]
+    path = record.get("source_path") or ""
+    locator = "unknown"
+    detail = "记录类型待识别。"
+    if kind == "query_csv":
+        locator = record.get("csv_record") or "unknown"
+        detail = f"数据库导入记录，CSV 行位 {locator}。"
+    elif kind == "source_aggregate":
+        locator = "aggregate"
+        observation = row.get("observation") or {}
+        activity = " ".join(str(observation[k]) for k in
+                            ("activity_type", "activity_relation", "activity_value", "activity_unit")
+                            if observation.get(k) not in (None, ""))
+        detail = (f"活性 {activity}。" if activity else "") + "来源聚合记录不代表单次实验。"
+    elif kind == "reviewed_pdf_candidate":
+        locator = record.get("source_locator") or "unknown"
+        detail = (f"PDF 关系候选，定位 {locator}；导入状态 {record.get('import_status') or 'unknown'}；"
+                  f"科学审核状态 {assertion.get('scientific_review_status') or 'unknown'}。")
+    return dict(id=pointer("g", {"release": release, "record": record["id"]}),
+                title="关系来源 · " + str(record.get("source") or "未标注"),
+                text=f"{subject} → {target}；来源 {record.get('source') or '未标注'}；定位 {path}；{detail}导入状态不等于科学审核。",
+                source=record.get("source"), source_locator=f"{path} #{locator}",
+                entity_id=row["subject_id"], object_id=row["object_id"], predicate=assertion.get("predicate"),
+                source_version=release, identity_level="not_applicable", core_release_id=assertion.get("core_release_id"),
+                record=record, observation=row.get("observation"))
 
 
 RECEIPT_ARGS={'compounds':{'herb_id'},'compare':{'first_id','second_id'},'paths':{'herb_id'},'reverse_target':{'target_id'},'reverse_compound':{'compound_id'}}
@@ -82,9 +106,10 @@ RECEIPT_ARGS={'compounds':{'herb_id'},'compare':{'first_id','second_id'},'paths'
 
 def receipt(name,args,result):
     label={'compounds':'药材—成分关系','compare':'共同成分','paths':'靶点关联路径','reverse_target':'反向关联路径','reverse_compound':'关联药材'}[name]
+    entity_ids = [args[key] for key in sorted(RECEIPT_ARGS[name])]
     return dict(id=pointer('q',{'name':name,'arguments':args,'context':result['read_context']}),title='固定图查询结果凭据',
-        text=f"固定已发布核心版本 {result['release_id']}；{label}总数 {result['total']}；本页 {len(result['items'])} 条。计数来自固定 Cypher；数据库关联不代表临床疗效。",
-        source='project-query-receipt',entity_id=next(iter(args.values())),source_version=result['release_id'],identity_level='not_applicable')
+        text=f"固定已发布核心版本 {result['release_id']}；范围 {', '.join(entity_ids)}；{label}总数 {result['total']}；本页 {len(result['items'])} 条。计数来自固定 Cypher；数据库关联不代表临床疗效。",
+        source='project-query-receipt',entity_id=entity_ids[0],source_version=result['release_id'],identity_level='not_applicable')
 
 
 def graph_tool(name,args,limit,*,read_context=None):
@@ -112,7 +137,7 @@ METHOD=dict(id='method:identity',title='项目方法说明',text='A/B/C 是实�
 def get_evidence(identifier):
     if backend()=='sqlite-baseline':return repository.evidence(identifier)
     if identifier==METHOD['id']:return METHOD
-    if len(identifier)>5000:return None
+    if len(identifier)>MAX_CITATION_ID:return None
     try:
         prefix,encoded=identifier.split(':',1)
         payload=json.loads(base64.urlsafe_b64decode(encoded+'='*(-len(encoded)%4)))

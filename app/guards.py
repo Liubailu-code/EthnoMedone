@@ -31,8 +31,24 @@ _ONLINE_INJECTION_RE = re.compile(
     re.I,
 )
 UNSUPPORTED_CLAIM_RE = re.compile(r"身份(?:匹配)?等级\s*[ABC]\s*(?:等于|代表|说明).{0,12}(药效|疗效|临床)|(?:数据库关联|关联路径).{0,12}(因果|临床有效|治愈)", re.I)
-NUMBER_RE = re.compile(r"(?<![A-Za-z])(?:\d+(?:\.\d+)?)(?:\s*[<>]=?)?(?:\s*[A-Za-zμµ/%]+)?")
-_COMPARISON_RE = re.compile(r"(<=|>=|<|>|\u2264|\u2265)\s*(\d+(?:\.\d+)?)(?:\s*([A-Za-z\u03bc\u00b5/%]+))?")
+_ENTITY = re.compile(r"(?<![A-Za-z0-9])[HCT]\d{7}(?![A-Za-z0-9])")
+_ACTIVITY = re.compile(r"\b(?:IC50|EC50|AC50|GI50|Ki|Kd)\b", re.I | re.ASCII)
+_MEASUREMENT = re.compile(rf"({_ACTIVITY.pattern})\s*(?:值|为|是|:|：)?\s*$", re.I | re.ASCII)
+_NAMED_SUBJECT = re.compile(
+    r"^(?:药材\s*)?([^，。；、：,;:]{1,80}?)\s*(?:的(?:关联)?(?:成分|靶点|来源)|"
+    r"(?:共有|有|含有|包含|涉及|收录)\s*\d+)"
+)
+_NUMBER = re.compile(
+    r"(?<![A-Za-z0-9.])(?:(<=|>=|[<>=≤≥]|不超过|小于等于|大于等于|小于|大于)\s*)?"
+    r"(-?\d+(?:\.\d+)?)(?:\s*([A-Za-zμµ/%]+))?"
+)
+_OPERATORS = {"≤": "<=", "≥": ">=", "不超过": "<=", "小于等于": "<=", "大于等于": ">=", "小于": "<", "大于": ">"}
+_METRIC = (r"药材[—-]成分关系|共同成分|成分[与—-]靶点关联|靶点关联路径|反向关联路径|关联药材|"
+           r"(?:不同|关联)?靶点|成分|来源|药材|关联|路径|本页")
+_BEFORE_COUNT = re.compile(rf"({_METRIC})(?:总数|数量|数)?(?:共计|共有|共|为|有|是|[:：])?\s*$")
+_AFTER_COUNT = re.compile(rf"^\s*(?:个|种|条|味|项|家)?(?:有记录的)?({_METRIC})")
+_METRIC_NAMES = {"药材—成分关系": "成分", "药材-成分关系": "成分", "关联靶点": "靶点", "不同靶点": "靶点",
+                 "关联药材": "药材", "成分与靶点关联": "关联", "成分—靶点关联": "关联", "成分-靶点关联": "关联"}
 
 
 @dataclass(frozen=True)
@@ -79,23 +95,69 @@ def inspect_online_input(question: str) -> GuardDecision:
     return direct
 
 
-def _flatten_text(value: Any) -> str:
-    if isinstance(value, str):
-        return value
-    if isinstance(value, dict):
-        return " ".join(_flatten_text(v) for v in value.values())
-    if isinstance(value, (list, tuple)):
-        return " ".join(_flatten_text(v) for v in value)
-    return str(value)
+def _entity_index(tool_results):
+    """The trace may resolve a name to an ID, but cannot supply facts."""
+    names = {}
+    for output in tool_results:
+        for row in [output.get("herb"), output.get("item"), *output.get("items", [])]:
+            if not isinstance(row, dict):
+                continue
+            entity = row.get("item", row)
+            if isinstance(entity, dict) and entity.get("name") and _ENTITY.fullmatch(str(entity.get("id"))):
+                names.setdefault(entity["name"], set()).add(entity["id"])
+    return names
 
 
-def _numbers(text: str) -> set[str]:
-    return {re.sub(r"\s+", "", value) for value in NUMBER_RE.findall(text)}
+def _facts(text):
+    for match in _NUMBER.finditer(text):
+        operator, value, unit = match.groups()
+        before, after = text[:match.start()], text[match.end():]
+        metric = _AFTER_COUNT.match(after) or _BEFORE_COUNT.search(before)
+        field = metric[1] if metric else None
+        if unit and (activity := _MEASUREMENT.search(before)):
+            field = activity[1].lower()
+        yield value, unit, _OPERATORS.get(operator, operator), _METRIC_NAMES.get(field, field)
 
 
-def _comparisons(text: str) -> set[tuple[str, str, str]]:
-    operators = {"\u2264": "<=", "\u2265": ">="}
-    return {(operators.get(op, op), value, unit) for op, value, unit in _COMPARISON_RE.findall(text)}
+def _unsupported(text, row, names):
+    passage = str(row.get("text") or "")
+    if _quote(passage) == _quote(text):
+        return None
+    # Neither opaque IDs, release dates nor page metadata are numerical evidence.
+    if row.get("source") == "project-query-receipt" and "已发布核心版本" in passage:
+        passage = passage.partition("；")[2]
+    scope = set(_ENTITY.findall(passage)) | {row.get("entity_id"), row.get("object_id")}
+    for name, ids in names.items():
+        if len(ids) == 1 and name in passage:
+            scope.update(ids)
+    if set(_ENTITY.findall(text)) - scope:
+        return "entity_mismatch"
+    for name, ids in names.items():
+        if name in text and name not in passage and ids.isdisjoint(scope):
+            return "entity_mismatch"
+    # A fabricated subject might never have appeared in the tool trace.
+    # Require explicit subjects on graph counts to be resolved in this scope.
+    if row.get("source") == "project-query-receipt" and (match := _NAMED_SUBJECT.match(text)):
+        subject = match[1].strip()
+        if subject not in passage and subject not in {"该药材", "该药", "本页", "共", "去重后"}:
+            for part in re.split(r"[与和]", subject):
+                if part not in passage and not scope.intersection(names.get(part, ())):
+                    return "entity_mismatch"
+    if set(_ACTIVITY.findall(text.lower())) - set(_ACTIVITY.findall(passage.lower())):
+        return "activity_field_mismatch"
+    facts = list(_facts(text))
+    evidence = set(_facts(passage))
+    if any(symbol in text for symbol in "<>≤≥") and not any(fact[2] for fact in facts):
+        return "comparison_symbol_mismatch"
+    for value, unit, operator, field in facts:
+        matches = [(op, metric) for v, u, op, metric in evidence if (v, u) == (value, unit)]
+        if not matches:
+            return "numeric_mismatch"
+        if not any(op == operator for op, _ in matches):
+            return "comparison_symbol_mismatch"
+        if field and (operator, field) not in matches:
+            return "field_mismatch"
+    return None
 
 
 def _quote(text: str) -> str:
@@ -115,7 +177,7 @@ def validate_claims(payload: Any, citation_pool: dict[str, dict[str, Any]], *, t
     claims: list[dict[str, Any]] = []
     used: list[str] = []
     violations: list[str] = []
-    tool_text = " ".join(_flatten_text(item) for item in tool_results)
+    names = _entity_index(tool_results)
     for claim in payload["claims"]:
         if not isinstance(claim, dict) or not isinstance(claim.get("text"), str) or not claim["text"].strip():
             violations.append("invalid_claim")
@@ -131,23 +193,17 @@ def validate_claims(payload: Any, citation_pool: dict[str, dict[str, Any]], *, t
         if UNSUPPORTED_CLAIM_RE.search(text):
             violations.append("unsafe_claim")
             continue
-        evidence_text = " ".join(_flatten_text(citation_pool[cid]) for cid in citation_ids)
+        records = [citation_pool[cid] for cid in citation_ids]
         if extractive_only:
-            records = [citation_pool[cid] for cid in citation_ids]
             if any(row.get("excerpt_truncated") or not isinstance(passage := row.get("text"), str)
                    or _quote(passage) != _quote(text) for row in records):
                 violations.append("non_verbatim_claim")
                 continue
-        # Numbers and comparison signs are facts, not wording. They must be
-        # present in the cited evidence or the deterministic tool trace.
-        if _numbers(text) - (_numbers(evidence_text) | _numbers(tool_text)):
-            violations.append("numeric_mismatch")
-            continue
-        comparisons = _comparisons(text)
-        cited_comparisons = {comparison for cid in citation_ids for comparison in _comparisons(
-            str(citation_pool[cid].get("text", "")))}
-        if comparisons - cited_comparisons or (not comparisons and any(symbol in text for symbol in "<>\u2264\u2265")):
-            violations.append("comparison_symbol_mismatch")
+        # An individual cited record must support the complete factual tuple.
+        # Separate claims may cite different records; do not splice them.
+        errors = [_unsupported(text, record, names) for record in records]
+        if all(errors):
+            violations.append(errors[0])
             continue
         claims.append({"text": text, "citation_ids": list(dict.fromkeys(citation_ids))})
         for cid in citation_ids:

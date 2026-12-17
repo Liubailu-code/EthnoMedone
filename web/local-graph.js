@@ -22,6 +22,13 @@ const NODE_COLORS = {
   Target: { fill: '#4a728e', halo: '#4a728e', stroke: '#fffdf9', label: '关联靶点' }
 };
 
+const EDGE_TYPES = new Map([
+  ['CONTAINS', { label: '药材—成分', stroke: '#876228', dash: 'none' }],
+  ['HAS_TARGET_ASSOCIATION', { label: '成分—靶点', stroke: '#416b87', dash: '8 5' }]
+]);
+const UNKNOWN_EDGE = { label: '关系待识别', stroke: '#69615c', dash: '2 5' };
+const HINT = '悬停或聚焦可高亮关联。点击节点查看档案，选择连线或在关系列表中核查依据。';
+
 export function drawGraph(container, data, onEdge, onNode) {
   container.replaceChildren();
 
@@ -39,6 +46,14 @@ export function drawGraph(container, data, onEdge, onNode) {
     const item = document.createElement('span');
     item.className = `legend-chip legend-${kind.toLowerCase()}`;
     item.textContent = meta.label;
+    legend.append(item);
+  }
+  for (const meta of new Set(data.edges.map((e) => EDGE_TYPES.get(e.kind) || UNKNOWN_EDGE))) {
+    const item = document.createElement('span');
+    item.className = 'edge-key';
+    const key = svg('svg', { width: 26, height: 8, 'aria-hidden': 'true' });
+    key.append(svg('line', { x1: 0, y1: 4, x2: 26, y2: 4, stroke: meta.stroke, 'stroke-width': 3, 'stroke-dasharray': meta.dash }));
+    item.append(key, meta.label);
     legend.append(item);
   }
   const summary = document.createElement('span');
@@ -65,7 +80,7 @@ export function drawGraph(container, data, onEdge, onNode) {
   const hint = document.createElement('p');
   hint.className = 'graph-legend-note';
   hint.setAttribute('aria-live', 'polite');
-  hint.textContent = '悬停可高亮关联路径；点击节点查看详细档案，点击连线直接核查来源依据。';
+  hint.textContent = HINT;
 
   const frame = document.createElement('div');
   frame.className = 'graph-canvas';
@@ -80,7 +95,7 @@ export function drawGraph(container, data, onEdge, onNode) {
     viewBox: `0 0 ${width} ${height}`,
     width,
     height,
-    role: 'img',
+    role: 'group',
     'aria-label': '药材、成分与靶点关联图谱',
     xmlns: NS
   });
@@ -167,6 +182,15 @@ export function drawGraph(container, data, onEdge, onNode) {
     });
   }
 
+  // The list exposes even exactly overlapping edges with distinct IDs.
+  const edgeList = document.createElement('details');
+  edgeList.className = 'graph-edge-list';
+  const toggle = document.createElement('summary');
+  toggle.textContent = `关系列表（${data.edges.length}）`;
+  const rows = document.createElement('div');
+  edgeList.append(toggle, rows);
+  const names = new Map(data.nodes.map((n) => [n.id, n.name || n.id]));
+  const hitLayer = svg('g', { 'aria-hidden': 'true' });
   const edgeLayer = svg('g', { class: 'graph-edges' });
   for (const edge of data.edges) {
     const a = positions.get(edge.source);
@@ -174,35 +198,60 @@ export function drawGraph(container, data, onEdge, onNode) {
     if (!a || !b) continue;
     const dx = Math.max(54, Math.abs(b.x - a.x) * 0.45);
     const d = `M ${a.x} ${a.y} C ${a.x + dx} ${a.y}, ${b.x - dx} ${b.y}, ${b.x} ${b.y}`;
-    const stroke = edge.kind === 'HAS_COMPOUND' ? '#b39a6d' : '#7393aa';
+    const { stroke, dash, label } = EDGE_TYPES.get(edge.kind) || UNKNOWN_EDGE;
+    const description = `${label} · ${names.get(edge.source)} → ${names.get(edge.target)}`;
+    const hit = svg('path', {
+      d, fill: 'none', stroke: 'transparent', 'stroke-width': 16, 'pointer-events': 'stroke', class: 'graph-edge-hit'
+    });
     const path = svg('path', {
       d,
       fill: 'none',
       stroke,
-      'stroke-opacity': '0.52',
-      'stroke-width': '2.1',
+      'stroke-dasharray': dash,
+      'stroke-width': '2.4',
       'stroke-linecap': 'round',
       class: 'graph-edge',
       tabindex: 0,
       role: 'button',
-      'aria-label': `查看关联依据：${edge.source} 到 ${edge.target}`
+      'aria-label': `查看依据 · ${description} · ${edge.id}`
     });
-    const title = svg('title');
-    title.textContent = `点击查看依据 · ${edge.kind === 'HAS_COMPOUND' ? '药材—成分' : '成分—靶点'}`;
-    path.append(title);
-    path.addEventListener('mouseenter', () => setFocus(new Set([edge.source, edge.target]), new Set([edge.id])));
-    path.addEventListener('mouseleave', () => setFocus(null));
-    path.addEventListener('click', () => onEdge(edge));
+    const button = document.createElement('button');
+    button.type = 'button';
+    const id = document.createElement('small');
+    id.textContent = edge.id;
+    button.append(description, id);
+    rows.append(button);
+    const highlight = () => {
+      setFocus(new Set([edge.source, edge.target]), new Set([edge.id]));
+      hint.textContent = description;
+    };
+    const reset = () => {
+      setFocus(null);
+      hint.textContent = HINT;
+    };
+    for (const element of [hit, path, button]) {
+      if (element !== button) {
+        const title = svg('title');
+        title.textContent = `查看依据 · ${description}`;
+        element.append(title);
+      }
+      element.addEventListener('mouseenter', highlight);
+      element.addEventListener('mouseleave', reset);
+      element.addEventListener('focus', highlight);
+      element.addEventListener('blur', reset);
+      element.addEventListener('click', () => onEdge(edge));
+    }
     path.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         onEdge(edge);
       }
     });
+    hitLayer.append(hit);
     edgeLayer.append(path);
     edgeEls.push({ el: path, edge });
   }
-  drawing.append(edgeLayer);
+  drawing.append(hitLayer, edgeLayer);
 
   const nodeLayer = svg('g', { class: 'graph-nodes' });
   for (const n of data.nodes) {
@@ -254,14 +303,18 @@ export function drawGraph(container, data, onEdge, onNode) {
       }
       hint.textContent = `${style.label}：${rawLabel} (${n.id})`;
     };
-    g.addEventListener('mouseenter', () => {
+    const highlight = () => {
       setFocus(neighbors.get(n.id));
       hint.textContent = `${style.label}：${rawLabel} (${n.id}) — 点击查看详情档案`;
-    });
-    g.addEventListener('mouseleave', () => {
+    };
+    const reset = () => {
       setFocus(null);
-      hint.textContent = '悬停可高亮关联路径；点击节点查看详细档案，点击连线直接核查来源依据。';
-    });
+      hint.textContent = HINT;
+    };
+    g.addEventListener('mouseenter', highlight);
+    g.addEventListener('focus', highlight);
+    g.addEventListener('mouseleave', reset);
+    g.addEventListener('blur', reset);
     g.addEventListener('click', select);
     g.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
@@ -276,7 +329,9 @@ export function drawGraph(container, data, onEdge, onNode) {
   drawing.append(nodeLayer);
 
   frame.append(drawing);
-  container.append(toolbar, hint, frame);
+  container.append(toolbar, hint);
+  if (data.edges.length) container.append(edgeList);
+  container.append(frame);
 
   csvBtn.addEventListener('click', () => {
     const rows = [
@@ -307,7 +362,7 @@ export function drawGraph(container, data, onEdge, onNode) {
       ctx.fillText(`EthnoMedOne 关联图谱 · 起点 ${data.seed} · 版本 ${data.release_id}`, 16, 26);
       ctx.fillStyle = '#7a7065';
       ctx.font = '12px sans-serif';
-      ctx.fillText(`证据版本：${data.read_context.evidence_release_id || '未指定'} · 展示 ${data.nodes.length} 节点 / ${data.edges.length} 关联`, 16, 48);
+      ctx.fillText(`证据版本：${data.read_context.evidence_release_id || '未指定'} · 局部图${data.truncated ? '（已截断）' : ''} · ${data.nodes.length} 节点 / ${data.edges.length} 关联`, 16, 48);
       canvas.toBlob((blob) => download(blob, 'ethnomedone-local-graph.png'));
       URL.revokeObjectURL(url);
     };

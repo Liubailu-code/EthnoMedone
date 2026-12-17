@@ -30,3 +30,56 @@ def test_extractive_mode_checks_complete_text_for_each_citation():
     payload["claims"][0].update(text="The assay did detect a change.", citation_ids=["c"])
     assert validate_claims(payload, pool)[2] == []
     assert validate_claims(payload, pool, extractive_only=True) == ([], [], ["non_verbatim_claim"])
+
+
+@pytest.mark.parametrize("claim,ids,valid", [
+    ("合成乙药有 2 个成分。", ["method"], False),
+    ("合成乙药有 2 个成分。", ["a"], False),
+    ("合成乙药有 2 个成分。", ["a", "b"], False),
+    ("H0000002 有 2 个成分。", ["a"], False),
+    ("H0000002 与 C0000001 存在关联。", ["a"], False),
+    ("合成甲药有 2 个靶点。", ["a"], False),
+    ("合成甲药有 1 个成分。", ["a"], False),  # page size is not total
+    ("合成甲药有 2 个成分。", ["a"], True),
+    ("H0000002 有 1 个成分。", ["b"], True),
+])
+def test_entity_and_count_must_come_from_same_citation(claim, ids, valid):
+    from app import service
+
+    pool = {"method": service.METHOD}
+    trace = []
+    for key, ident, name, count in [("a", "H0000001", "合成甲药", 2), ("b", "H0000002", "合成乙药", 1)]:
+        result = {"release_id": "test", "read_context": {}, "total": count, "items": [{}]}
+        pool[key] = service.receipt("compounds", {"herb_id": ident, "limit": 1}, result)
+        trace.append({**result, "herb": {"id": ident, "name": name}, "citations": [pool[key]]})
+    payload = {"claims": [{"text": claim, "citation_ids": ids}]}
+    claims, used, errors = validate_claims(payload, pool, tool_results=trace)
+    assert bool(claims) == bool(used) == valid
+    assert bool(errors) != valid
+
+
+@pytest.mark.parametrize("claim", [
+    "活性 IC50 20 nM", "活性 IC50 > 20 nM", "活性 IC50 < 20 μM", "活性 EC50 < 20 nM",
+    "涉及 4 个靶点", "涉及 8 个靶点", "靶点数量为 3 个",
+])
+def test_numbers_do_not_transfer_between_fields_or_units(claim):
+    pool = {"c": {"text": "活性 IC50 < 20 nM；涉及 3 个来源和 4 个成分。", "page_size": 8}}
+    payload = {"claims": [{"text": claim, "citation_ids": ["c"]}]}
+    assert validate_claims(payload, pool)[2]
+
+
+@pytest.mark.parametrize("claim", ["合成乙药有 2 个成分。", "合成乙药的成分总数为 2。", "合成乙药的成分包括合成甲素。"])
+def test_unresolved_subject_cannot_borrow_first_herb_receipt(claim):
+    pool = {"q": {"source": "project-query-receipt", "entity_id": "H0000001",
+                  "text": "已发布核心版本 test；范围 H0000001；药材—成分关系总数 2；本页 1 条。"}}
+    trace = [{"herb": {"id": "H0000001", "name": "合成甲药"}}]
+    payload = {"claims": [{"text": claim, "citation_ids": ["q"]}]}
+    assert validate_claims(payload, pool, tool_results=trace)[2]
+
+
+def test_measurements_remain_bound_to_their_own_activity_type():
+    pool = {"c": {"text": "IC50 < 20 nM；EC50 < 30 nM。"}}
+    payload = {"claims": [{"text": "IC50 < 30 nM", "citation_ids": ["c"]}]}
+    assert validate_claims(payload, pool)[2]
+    payload["claims"][0]["text"] = "IC50 < 20 nM"
+    assert not validate_claims(payload, pool)[2]

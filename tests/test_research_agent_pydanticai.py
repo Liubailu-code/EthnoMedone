@@ -233,7 +233,7 @@ def test_independent_judge_checks_only_claim_and_visible_excerpt(monkeypatch, pi
         return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": content}}],
                                          "usage": {"prompt_tokens": 5, "completion_tokens": 2}})
 
-    citation = {"id": "private-citation", "text": excerpt, "source": "private-locator"}
+    citation = {"id": "private-citation" + "x" * 510, "text": excerpt, "source": "private-locator"}
     monkeypatch.setattr(tools, "execute", lambda *_: {"citations": [citation], "internal": "private-tool-field"})
     provider = Provider({"tool_calls": [call("get_compounds", {"herb_id": "H0000001"})]},
                         {"content": json.dumps({"claims": [{"text": claim, "citation_ids": [citation["id"]]}]})})
@@ -317,3 +317,63 @@ def test_pydanticai_repairs_invalid_output_once(monkeypatch, pinned_graph, first
     assert provider.calls == 3
     assert result["status"] == "completed" and result["answer"] == "Fixture record. [1]"
     assert "guard" not in result
+
+
+@pytest.mark.parametrize("length", [493, 521])
+@pytest.mark.parametrize("use_alias", [True, False])
+def test_long_receipt_in_model_and_canonical_response(monkeypatch, pinned_graph, length, use_alias):
+    name = "summarize_herb_targets"
+    context = {"core_release_id": "core-" + "c" * 24, "evidence_release_id": "evidence-v1-" + "e" * 64,
+               "identity_release_id": "identity-" + "i" * 32}
+    args = {"herb_id": "H0000001", "activity_type": "IC50", "max_exact_value_nm": 20}
+    if length == 521:
+        args["source"] = "TEST-AGGREGATE-SOURCE"
+
+    def analysis(params, *, context):
+        assert params.source == args.get("source", "")
+        return {"items": [], "read_context": context, "total": 0,
+                "distinct_targets": 0, "distinct_sources": 0, "sources": []}
+
+    schema, _, label = tools._ANALYSES[name]
+    monkeypatch.setitem(tools._ANALYSES, name, (schema, analysis, label))
+    monkeypatch.setattr(service, "context", lambda: context)
+    citation, = tools.execute(name, args)["citations"]
+    receipt = citation["id"]
+    assert len(receipt) == length and service.get_evidence(receipt) == citation
+    aliases = []
+
+    class Echo(Provider):
+        def chat(self, messages, **kwargs):
+            if self.calls == 1:
+                alias = json.loads(messages[-1]["content"])["citations"][0]["id"]
+                aliases.append(alias)
+                claim = {"text": "H0000001 涉及 0 个靶点。", "citation_ids": [alias if use_alias else receipt]}
+                self.messages = iter([{"content": json.dumps({"claims": [claim]})}])
+            return super().chat(messages, **kwargs)
+
+    tool_request = {"tool_calls": [call(name, args)]}
+    for _ in range(2):
+        agent = interactive_agent.InteractiveResearchAgent(adapter=Echo(tool_request))
+        result = agent.run("Find the fixture", mode="llm")
+        assert result["status"] == "completed"
+        assert result["claims"][0]["citation_ids"] == [receipt]
+        assert result["citations"][0]["id"] == receipt
+    assert len(set(aliases)) == 2 and all(len(value) < 80 for value in aliases)
+    replay = Provider(tool_request, final(aliases[0]), final(aliases[0]))
+    rejected = interactive_agent.InteractiveResearchAgent(adapter=replay).run("Find the fixture", mode="llm")
+    assert rejected["status"] == "refused" and not rejected["citations"]
+
+
+def test_uncited_tool_count_is_rejected_without_judge(monkeypatch, pinned_graph):
+    def execute(name, args):
+        if name == "search_evidence":
+            return {"citations": [service.METHOD]}
+        return {"herb": {"id": "H0000001", "name": "合成甲药"}, "total": 2,
+                "citations": [{"id": "q:sample", "text": "合成甲药有 2 个成分。"}]}
+
+    monkeypatch.setattr(tools, "execute", execute)
+    answer = {"content": json.dumps({"claims": [{"text": "合成乙药有 2 个成分。", "citation_ids": ["method:identity"]}]})}
+    provider = Provider({"tool_calls": [call("search_evidence", {"query": "identity"})]},
+                        {"tool_calls": [call("get_compounds", {"herb_id": "H0000001"})]}, answer, answer)
+    result = interactive_agent.InteractiveResearchAgent(adapter=provider).run("Find the fixture", mode="llm")
+    assert result["status"] == "refused" and not result["citations"]

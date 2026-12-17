@@ -224,8 +224,22 @@ function renderMaterial(current, gate) {
   const allCitations = citationsFor(current, displayReport);
   const citations = allCitations.filter((item) => !appendixIds.has(item.id));
   const excerpts = allCitations.filter((item) => appendixIds.has(item.id));
-  const title = displayReport ? (current.status === 'completed' ? '已完成调研报告' : current.report.title) : '已确认调研范围';
-  $('#material-title').textContent = title;
+  const title = current.display_title || current.report?.title?.replace(/（草稿）$/, '');
+  $('#material-title').textContent = !displayReport ? '待核对的调研范围'
+    : current.status === 'completed' ? title : title + '（草稿）';
+
+  const scope = current.query_scope || current.report?.query_scope;
+  if (scope) {
+    const parts = [];
+    if (scope.common_compounds) parts.push('共同成分');
+    else if (scope.compounds) parts.push('成分数量及本页清单');
+    if (scope.targets) parts.push(scope.paths ? '靶点关联路径' : '不同靶点和去重关联');
+    const filters = scope.target_filters || {};
+    if (filters.source) parts.push('来源 ' + filters.source);
+    if (filters.activity_type) parts.push('活性类型 ' + filters.activity_type);
+    if (filters.max_exact_value_nm != null) parts.push('标准化精确值不超过 ' + filters.max_exact_value_nm + ' nM');
+    if (parts.length) target.append(node('p', '本次查询涵盖' + parts.join('，') + '。', 'report-note'));
+  }
 
   if (displayReport) {
     const claims = node('ol', undefined, 'report-claims');
@@ -248,16 +262,21 @@ function renderMaterial(current, gate) {
     }
     target.append(claims);
     const analysis = current.report.entity_analysis || {};
-    const analysisRows = Object.entries(analysis).filter(([, value]) => value && (value.distinct_targets !== undefined || value.compound_total !== undefined));
+    const analysisRows = Object.entries(analysis).filter(([, value]) =>
+      value && [value.distinct_targets, value.compound_total, value.target_total].some((count) => count != null)
+    );
     if (analysisRows.length) {
       target.append(node('h3', '结构化分析', 'report-material-subtitle'));
       const list = node('ul', undefined, 'report-entities');
       for (const [entityId, value] of analysisRows) {
         const entity = (current.entities || []).find((item) => item.id === entityId);
         const parts = [];
-        if (value.compound_total !== undefined) parts.push(`成分关系 ${value.compound_total} 条`);
-        if (value.distinct_targets !== undefined) parts.push(`关联靶点 ${value.distinct_targets} 个`);
-        if (value.target_total !== undefined) parts.push(`靶点路径 ${value.target_total} 条`);
+        if (value.compound_total != null) parts.push(`成分关系 ${value.compound_total} 条`);
+        if (value.distinct_targets != null) parts.push(`关联靶点 ${value.distinct_targets} 个`);
+        if (value.target_total != null) {
+          const label = scope?.targets && !scope.paths ? '去重成分—靶点关联' : '靶点路径';
+          parts.push(`${label} ${value.target_total} 条`);
+        }
         list.append(node('li', `${entity?.name || entityId}（${entityId}）：${parts.join('，')}`));
       }
       target.append(list);
@@ -343,9 +362,10 @@ function render(current) {
       draft_no_eligible_evidence: '没有符合外发条件的完整已审核摘录。',
       draft_provider_unavailable: '已配置的摘编模型当前不可用或已变更，未生成报告。',
       draft_selection_rejected: '模型未能返回可核验的有效摘录，未生成报告。',
-      'retry_exhausted:draft_provider_unavailable': '摘编服务多次重试仍不可用，可手动重试。'
+      'retry_exhausted:draft_provider_unavailable': '后台已自动重试多次，摘编服务仍不可用。'
     };
-    message = draftErrors[current.error] || message;
+    const reason = draftErrors[current.error] || (/^[\u4e00-\u9fff]/.test(current.error) && current.error);
+    message = (reason || message) + '请核对问题和服务状态，新建报告并重新审批。';
   }
   if (historical) message = '该报告为早期版本记录，当前仅供查阅。';
 
@@ -394,9 +414,6 @@ function render(current) {
     $('#advance-report').hidden = !runnable.has(current.status) || current.report_engine === 'temporal' || historical;
     $('#cancel-report').hidden = stopped.has(current.status) || historical;
     $('#report-exports').hidden = current.status !== 'completed' || !current.report;
-    const retryable = current.status === 'failed' &&
-      ['draft_provider_unavailable', 'retry_exhausted:draft_provider_unavailable'].includes(current.error);
-    $('#retry-draft').hidden = !retryable;
     renderMaterial(current, null);
   }
 
@@ -664,51 +681,30 @@ if (review) {
     });
   });
 
-  $('#retry-draft').addEventListener('click', (event) => action(event.currentTarget, async () => {
-    accept(await request(`${runPath(state.run_id)}/retry-draft`, {}));
-    await drive();
-  }));
-
-  const reportPayload = () => ({
-    run_id: state.run_id,
-    question: state.question,
-    data_backend: state.data_backend,
-    data_kind: state.data_kind,
-    report: state.report,
-    evidence: citationsFor(state, true),
-    scope_approval: state.scope_approval,
-    final_approval: state.final_approval
-  });
-  const download = (content, name, type) => {
-    const url = URL.createObjectURL(new Blob([content], { type }));
-    const link = node('a');
-    link.href = url;
-    link.download = name;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  };
-  $('#export-report').addEventListener('click', () => {
-    if (state.status !== 'completed' || !state.report) return;
-    download(JSON.stringify(reportPayload(), null, 2), `ethnomed-report-${state.run_id}.json`, 'application/json');
-  });
-  $('#export-markdown').addEventListener('click', () => {
-    if (state.status !== 'completed' || !state.report) return;
-    const evidence = citationsFor(state, true);
-    const claims = state.report.claims.map((claim) => `- ${claim.text} ${claim.citation_ids.map((id) => `[${evidence.findIndex((item) => item.id === id) + 1}]`).join(' ')}`).join('\n');
-    const refs = evidence.map((item, index) => `[${index + 1}] ${item.title || item.id} · ${item.source_locator || item.source || ''}`).join('\n');
-    download(`# ${state.report.title}\n\n**研究问题**：${state.question}\n\n## 结论\n\n${claims}\n\n## 引用依据\n\n${refs}\n`, `ethnomed-report-${state.run_id}.md`, 'text/markdown;charset=utf-8');
-  });
-  $('#export-csv').addEventListener('click', () => {
-    if (state.status !== 'completed' || !state.report) return;
-    const rows = [['claim', 'citation_id'], ...state.report.claims.flatMap((claim) => claim.citation_ids.map((id) => [claim.text, id]))];
-    const csv = rows.map((row) => row.map((cell) => `"${String(cell).replaceAll('"', '""')}"`).join(',')).join('\n');
-    download(`\ufeff${csv}\n`, `ethnomed-report-${state.run_id}.csv`, 'text/csv;charset=utf-8');
-  });
-  $('#export-bibtex').addEventListener('click', () => {
-    if (state.status !== 'completed' || !state.report) return;
-    const entries = citationsFor(state, true).map((item, index) => `@misc{ethnomed${index + 1},\n  title = {${String(item.title || item.id).replaceAll(/[{}]/g, '')}},\n  note = {${String(item.source_locator || item.source || '').replaceAll(/[{}]/g, '')}}\n}`).join('\n\n');
-    download(`${entries}\n`, `ethnomed-report-${state.run_id}.bib`, 'application/x-bibtex;charset=utf-8');
-  });
+  for (const [selector, format, suffix] of [
+    ['#export-report', 'json', 'json'],
+    ['#export-markdown', 'markdown', 'md'],
+    ['#export-csv', 'csv', 'csv'],
+    ['#export-bibtex', 'bibtex', 'bib']
+  ]) {
+    $(selector).addEventListener('click', (event) => action(event.currentTarget, async () => {
+      if (state.status !== 'completed' || !state.report) return;
+      const runId = state.run_id;
+      const response = await fetch(`${runPath(runId)}/export?format=${format}`, {
+        cache: 'no-store', signal: AbortSignal.timeout(30000)
+      });
+      if (!response.ok) {
+        const error = await response.json().catch(() => null);
+        throw new Error(error?.detail || '暂时无法导出报告，请刷新状态后重试。');
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const link = node('a');
+      link.href = url;
+      link.download = `ethnomed-report-${runId}.${suffix}`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }));
+  }
 }
 
 document.addEventListener('visibilitychange', () => {

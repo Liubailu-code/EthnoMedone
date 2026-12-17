@@ -77,7 +77,9 @@ def test_bundle_is_reproducible_and_refuses_partial_or_altered_payloads(tmp_path
     (source / "broken.json").write_bytes(b"{bad")
     with pytest.raises(ValueError):
         build_bundle(source, tmp_path / "failed")
-    assert not (tmp_path / "failed/manifest.json").exists()
+    assert not (tmp_path / "failed").exists()
+    (source / "broken.json").unlink()
+    assert build_bundle(source, tmp_path / "failed") == verify_bundle(tmp_path / "failed")
 
 
 def test_http_staging_stays_opt_in_and_does_not_return_source_text(monkeypatch, tmp_path):
@@ -98,5 +100,30 @@ def test_http_staging_stays_opt_in_and_does_not_return_source_text(monkeypatch, 
     response = client.post(url, json={"source_path": "one.md"})
     assert response.status_code == 200 and "restricted marker" not in response.text
     assert response.json()["chunk_count"] == response.json()["restricted_chunk_count"] == 1
-    approval = client.post(f"/api/workflows/ingest/{response.json()['run_id']}/approval", json={"reviewer": "demo"})
+    staged = response.json()
+    run_id = staged["run_id"]
+    url = f"/api/workflows/ingest/{run_id}/approval"
+    before = workflow.store.get_run(run_id)
+    body = {"reviewer": "demo", "version": before["version"], "content_hash": staged["content_hash"]}
+    for decision in (body, {**body, "reason": "reject"}):
+        assert client.post(url, json={**decision, "content_hash": "0" * 64}).status_code == 409
+        assert client.post(url, json={**decision, "version": before["version"] + 1}).status_code == 409
+        for key in ("version", "content_hash"):
+            assert client.post(url, json={k: v for k, v in decision.items() if k != key}).status_code == 422
+    assert client.post(url, json={**body, "reason": " "}).status_code == 422
+    assert workflow.store.get_run(run_id) == before
+    assert staged["version"] == before["version"] == workflow.stage(source)["version"]
+    approval = client.post(url, json=body)
     assert approval.status_code == 200 and "restricted marker" not in approval.text
+    approved = workflow.store.get_run(run_id)
+    assert approved["version"] == approval.json()["version"] == staged["version"] + 1
+    assert approved["state"]["approval"]["content_hash"] == staged["content_hash"]
+    assert workflow.store.approval_valid(run_id=run_id, gate="ingestion", content=approved["state"]["chunks"],
+                                         release_id="staging")
+    assert client.post(url, json={**body, "version": approved["version"], "reason": "late"}).status_code == 409
+    assert workflow.store.get_run(run_id) == approved
+    workflow.store.update_run(run_id, {**approved["state"], "status": "published_text"}, status="published_text")
+    published = workflow.store.get_run(run_id)
+    assert client.post(url, json={**body, "version": published["version"], "reason": "late"}).status_code == 409
+    assert workflow.store.get_run(run_id) == published
+    assert [row["type"] for row in workflow.store.replay_events(run_id)] == ["staged", "approved"]

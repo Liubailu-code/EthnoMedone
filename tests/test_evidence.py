@@ -134,3 +134,26 @@ def test_live_evidence_repeat_failed_publish_and_link_audit(evidence_bundle):
                 "release_id": manifest["release_id"], "core_release_id": core_id,
                 "rows": list(rows(output, dataset))}).consume(), kind)
         assert handle.execute_read(audit, manifest)["passed"]
+
+
+@pytest.mark.parametrize("kind,locator", [
+    ("query_csv", "42"), ("source_aggregate", "aggregate"),
+    ("reviewed_pdf_candidate", "p:1/item:1"), ("unrecognized", "unknown"),
+])
+def test_record_kind_determines_citation_locator(kind, locator):
+    from app import service
+
+    record = {"id": "record", "source_path": "sample", "record_kind": kind}
+    if kind == "query_csv":
+        record["csv_record"] = 42
+    if kind == "reviewed_pdf_candidate":
+        record.update(source_locator=locator, import_status="accepted_candidate")
+    row = {"record": record, "assertion": {"scientific_review_status": "not_reviewed"},
+           "subject_id": "H0000001", "object_id": "C0000001"}
+    document = service.source_document(row, "test-release")
+    assert document["source_locator"] == f"sample #{locator}"
+    assert document["source_version"] == "test-release"
+    if kind == "reviewed_pdf_candidate":
+        assert all(value in document["text"] for value in ("PDF", locator, "accepted_candidate", "not_reviewed"))
+    if kind != "source_aggregate":
+        assert "聚合记录" not in document["text"]

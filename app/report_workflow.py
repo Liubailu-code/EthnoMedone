@@ -146,10 +146,11 @@ class ResearchReportWorkflow:
             request["text_mode"] = text_mode
         if draft_mode == "llm":
             request["draft_mode"] = draft_mode
-        operation_key = operation_key or "report:" + _digest(request)
+        request_hash = _digest(request)
+        operation_key = operation_key or "report:" + request_hash
         existing = self.store.get_run_by_operation(operation_key)
         if existing:
-            return self._check_text_option(existing, include_reviewed_text, text_mode, draft_mode)
+            return self._check_request(existing, request, request_hash, engine, release_id)
         if include_reviewed_text and not self.reviewed_text_available():
             raise WorkflowConflict("Reviewed text search is not enabled for reports on this backend")
         ranking = None
@@ -171,6 +172,7 @@ class ResearchReportWorkflow:
         state = {
             "run_id": run_id,
             "workflow": self.name,
+            "initial_request_hash": request_hash,
             "question": question.strip(),
             "subjects": subjects,
             "status": "created" if engine == "temporal" else "planning",
@@ -207,16 +209,27 @@ class ResearchReportWorkflow:
             content_hash=_digest(state),
             event=("workflow_started", {"status": state["status"], "workflow": self.name}),
         )
-        return self._check_text_option(stored, include_reviewed_text, text_mode, draft_mode)
+        # A concurrent creator can win the insert after the lookup above.
+        return self._check_request(stored, request, request_hash, engine, release_id)
 
-    def _check_text_option(self, stored, requested, text_mode, draft_mode):
+    def _check_request(self, stored, request, request_hash, engine, release_id):
         state = _operation_state(stored, self.name)
-        if (
-            bool(state.get("include_reviewed_text")) != requested
-            or state.get("text_ranking", {}).get("mode", "lexical") != text_mode
-            or bool(state.get("draft_generation")) != (draft_mode == "llm")
-        ):
-            raise WorkflowConflict("This operation key already belongs to a different report configuration")
+        original = state.get("initial_request_hash")
+        if original is None:
+            # Older checkpoints retain only the most recently confirmed
+            # subjects. Permit a replay only when the saved request matches.
+            matches = (
+                state.get("question") == request["question"]
+                and state.get("subjects", []) == request["subjects"]
+                and bool(state.get("include_reviewed_text")) == request.get("include_reviewed_text", False)
+                and state.get("text_ranking", {}).get("mode", "lexical") == request.get("text_mode", "lexical")
+                and bool(state.get("draft_generation")) == (request.get("draft_mode") == "llm")
+            )
+        else:
+            matches = original == request_hash
+        if (not matches or self.report_engine(state) != engine
+                or (release_id and release_id != state.get("release_id"))):
+            raise WorkflowConflict("创建键已用于其他报告请求。请使用原始问题和药材重试，或更换创建键。")
         return state
 
     def get(self, run_id: str) -> dict[str, Any] | None:
@@ -274,27 +287,6 @@ class ResearchReportWorkflow:
             if latest and latest["status"] == "cancelled":
                 return latest
             raise
-
-    def retry_draft(self, run_id: str) -> dict:
-        before = self.get(run_id)
-        if before is None:
-            raise WorkflowError("unknown run")
-        self._active_state(before)
-        retryable_error = before.get("error") in {
-            "draft_provider_unavailable",
-            "retry_exhausted:draft_provider_unavailable",
-        }
-        if (
-            before["status"] != "failed"
-            or not retryable_error
-            or not before.get("draft_generation")
-            or self.report_engine(before) not in REPORT_WORKER_ENGINES
-        ):
-            raise WorkflowConflict("Report has no retryable failed draft")
-        state = dict(before)
-        state.pop("error")
-        state.pop("retry", None)
-        return self._save(before, state, "approved_scope", required_approval=self._checked_approval(before, "scope"))
 
     def _save(self, before, state, status, **kwargs) -> dict[str, Any]:
         state["status"] = status
@@ -748,7 +740,7 @@ class ResearchReportWorkflow:
             state["error"] = ";".join(violations)
             return self._save(before, state, "failed", required_approval=required_approval)
         state["report"] = {
-            "title": "科研证据调研报告（草稿）",
+            "title": "科研证据调研报告",
             "claims": checked,
             "limitations": payload["limitations"],
             "citation_ids": used,
@@ -763,7 +755,7 @@ class ResearchReportWorkflow:
         if state.get("common_compounds"):
             state["report"]["common_compounds"] = state["common_compounds"]
         if drafting:
-            state["report"].update(title="科研证据摘编（草稿）", draft_generation=drafting)
+            state["report"].update(title="科研证据摘编", draft_generation=drafting)
         if state.get("include_reviewed_text"):
             appendix = state["reviewed_text"]
             state["report"]["reviewed_text"] = appendix

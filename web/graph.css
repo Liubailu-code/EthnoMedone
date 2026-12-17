@@ -656,8 +656,63 @@ td:nth-child(2) {
   max-width: none;
 }
 
-.graph-canvas [role='button'] {
+.graph-canvas [role='button'],
+.graph-edge-hit {
   cursor: pointer;
+}
+
+.graph-legend .edge-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.graph-edge-list {
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+
+.graph-edge-list summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--brand);
+  padding: 6px 0;
+}
+
+.graph-edge-list > div {
+  max-height: 250px;
+  overflow: auto;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+}
+
+.graph-edge-list button {
+  display: block;
+  width: 100%;
+  background: var(--surface);
+  color: var(--ink);
+  text-align: left;
+  padding: 9px 12px;
+  border: none;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+  font-size: 13px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.graph-edge-list button small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+}
+
+.graph-edge-list button:hover,
+.graph-edge-list button:focus-visible {
+  background: var(--brand-soft);
+  color: var(--brand-dark);
+  outline-offset: -2px;
 }
 
 .graph-canvas .graph-edge {
@@ -704,6 +759,7 @@ td:nth-child(2) {
   font-size: 13px;
   color: var(--muted);
   margin-top: 10px;
+  overflow-wrap: anywhere;
 }
 
 .entity-link {

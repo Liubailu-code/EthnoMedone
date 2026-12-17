@@ -1,12 +1,10 @@
 import asyncio
-import csv
-import io
 import json
 import time
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from starlette.concurrency import run_in_threadpool
 
@@ -15,6 +13,7 @@ from app.access import OperatorDep, operator
 from app.audit import AuditStore, AuditUnavailable
 from app.dependencies import AuditDep, ReportDep, _audit_store, _ingestion_workflow
 from app.postgres_events import PostgresListener
+from app.report_export import display_title, render_export
 from app.settings import Settings, bounded_int
 from app.workflows import ReportDraftMode, ReportTextMode, ResearchReportWorkflow, WorkflowConflict, WorkflowError
 
@@ -159,7 +158,10 @@ def report_status(report_workflow: ReportDep, run_id: str):
     state = report_workflow.get(run_id)
     if state is None:
         raise HTTPException(404, "未找到报告工作流")
-    return {key: value for key, value in state.items() if key != "draft_payload"}
+    result = {key: value for key, value in state.items() if key != "draft_payload"}
+    if state["status"] == "completed" and state.get("report"):
+        result["display_title"] = display_title(state["report"])
+    return result
 
 
 @router.post("/api/workflows/reports/{run_id}/resume", dependencies=[Depends(operator)])
@@ -184,16 +186,10 @@ def resume_report(report_workflow: ReportDep, run_id: str, body: WorkflowResumeR
 
 @router.post("/api/workflows/reports/{run_id}/retry-draft", dependencies=[Depends(operator)])
 def retry_report_draft(report_workflow: ReportDep, run_id: str):
-    """Requeue a transient draft-provider failure under the existing scope approval."""
-    try:
-        state = report_workflow.get(run_id)
-        if state and report_workflow.report_engine(state) == "temporal":
-            raise WorkflowConflict("Temporal owns Activity retries. Start a new report after terminal failure.")
-        return report_workflow.retry_draft(run_id)
-    except WorkflowConflict as exc:
-        raise HTTPException(409, str(exc)) from exc
-    except WorkflowError as exc:
-        raise HTTPException(422, str(exc)) from exc
+    """Compatibility endpoint. A terminal report cannot re-enter an approved scope."""
+    if report_workflow.get(run_id) is None:
+        raise HTTPException(404, "未找到报告工作流")
+    raise HTTPException(409, "不支持手动重试。后台任务由 Temporal 自动重试，终态失败后请新建报告并重新审批。")
 
 
 @router.post("/api/workflows/reports/{run_id}/cancel", dependencies=[Depends(operator)])
@@ -219,49 +215,14 @@ def export_report(report_workflow: ReportDep, run_id: str, format: Literal["json
     state = report_workflow.get(run_id)
     if state is None:
         raise HTTPException(404, "未找到报告工作流")
-    if state.get("status") != "completed" or not state.get("report"):
-        raise HTTPException(409, "报告尚未完成，暂不能导出")
-    evidence = {item.get("id"): item for item in state.get("evidence", []) if item.get("id")}
-    report = state["report"]
-    if format == "json":
-        return JSONResponse({
-            "run_id": run_id,
-            "question": state.get("question"),
-            "data_backend": state.get("data_backend"),
-            "data_kind": state.get("data_kind"),
-            "report": report,
-            "evidence": [evidence[item] for item in report.get("citation_ids", []) if item in evidence],
-            "scope_approval": state.get("scope_approval"),
-            "final_approval": state.get("final_approval"),
-        })
-    if format == "markdown":
-        lines = [f"# {report.get('title', '科研证据调研报告')}", "", f"**研究问题**：{state.get('question', '')}", "", "## 结论", ""]
-        for claim in report.get("claims", []):
-            refs = " ".join(f"[{report.get('citation_ids', []).index(identifier) + 1}]" for identifier in claim.get("citation_ids", []) if identifier in report.get("citation_ids", []))
-            lines.append(f"- {claim.get('text', '')} {refs}".rstrip())
-        lines.extend(["", "## 引用依据", ""])
-        for index, identifier in enumerate(report.get("citation_ids", []), 1):
-            item = evidence.get(identifier, {"id": identifier})
-            lines.append(f"[{index}] {item.get('title') or identifier} · {item.get('source_locator') or item.get('source') or ''}")
-        body, media = "\n".join(lines) + "\n", "text/markdown; charset=utf-8"
-        suffix = "md"
-    elif format == "csv":
-        output = io.StringIO(newline="")
-        writer = csv.writer(output)
-        writer.writerow(("claim", "citation_id"))
-        for claim in report.get("claims", []):
-            for identifier in claim.get("citation_ids", []):
-                writer.writerow((claim.get("text", ""), identifier))
-        body, media, suffix = "\ufeff" + output.getvalue(), "text/csv; charset=utf-8", "csv"
-    else:
-        entries = []
-        for index, identifier in enumerate(report.get("citation_ids", []), 1):
-            item = evidence.get(identifier, {})
-            title = str(item.get("title") or identifier).replace("{", "").replace("}", "")
-            note = str(item.get("source_locator") or item.get("source") or "").replace("{", "").replace("}", "")
-            entries.append(f"@misc{{ethnomed{index},\n  title = {{{title}}},\n  note = {{{note}}}\n}}")
-        body, media, suffix = "\n\n".join(entries) + "\n", "application/x-bibtex; charset=utf-8", "bib"
-    return Response(body, media_type=media, headers={"Content-Disposition": f'attachment; filename="ethnomed-report-{run_id}.{suffix}"'})
+    try:
+        body, media, suffix = render_export(state, format)
+    except WorkflowConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return Response(body, media_type=media, headers={
+        "Content-Disposition": f'attachment; filename="ethnomed-report-{run_id}.{suffix}"',
+        "Cache-Control": "no-store",
+    })
 
 
 @router.post("/api/workflows/reports/{run_id}/scope-approval")

@@ -61,6 +61,12 @@ def test_live_graph_resolution_context_switch_citations_and_failure(tmp_path,mon
         assert entity_resolution.search('Synthetic alpha')['resolution']=='unique_exact'
         assert entity_resolution.search('TEST_A:source_comp_id:X1')['items'][0]['item']['id']=='C0000001'
         assert entity_resolution.search('TEST_B:source_comp_id:X1')['items'][0]['item']['id']=='C0000002'
+        assert entity_resolution.search('X1', entity_type='Compound')['resolution'] == 'no_match'
+        symbol = entity_resolution.search('  Ｓynthetic ', entity_type='Target', context=versions[0])
+        assert symbol['resolution'] == 'unique_exact' and symbol['read_context'] == versions[0]
+        assert symbol['items'][0]['item']['id'] == 'T0000001'
+        assert symbol['items'][0]['reasons'] == ['TEST:gene_symbol']
+        assert entity_resolution.search('SYNTHETIC', entity_type='Compound')['resolution'] == 'no_match'
         assert entity_resolution.search("x' MATCH (n) DETACH DELETE n")['resolution']=='no_match'
         assert agent.ask('同名药有哪些成分？')['status']=='needs_clarification'
         called=False;original=tools.execute

@@ -1,5 +1,6 @@
 """Bounded, named Cypher reads. No user/model-provided query execution API."""
-from app.settings import Settings, env_text
+import json
+from app.settings import Settings, env_flag, env_text
 from contextlib import contextmanager
 from functools import lru_cache
 
@@ -152,13 +153,58 @@ REQUIRED_INDEXES = frozenset({
     'snapshot_id','graph_state_id','herb_release_id','compound_release_id','target_release_id',
     'contains_release_id','has_target_association_release_id','evidence_state_id',
     'assertion_release_id','sourcerecord_release_id','sourcerelease_release_id','activityobservation_release_id',
-    'alias_key','alias_normalized','identifier_key','identifier_lookup','identity_state_id'})
+    'alias_key','alias_normalized','identifier_key','identifier_lookup','identifier_normalized','identity_state_id'})
 
 
 def index_readiness(indexes):
     present={r['name'] for r in indexes}
     missing=sorted(REQUIRED_INDEXES-present)
     return not missing and all(r['state']=='ONLINE' for r in indexes if r['name'] in REQUIRED_INDEXES), missing
+
+
+_EMBEDDING_COVERAGE = """MATCH (e:ChunkEmbedding {release_id:$id})
+    WHERE e.model_revision IS NOT NULL AND e.dimensions > 0
+    WITH e.model_revision AS model, e.dimensions AS dimensions, count(e) AS total
+    WHERE total=$chunks
+    RETURN count(*) > 0 AS complete"""
+
+
+def _text_status(handle, core, indexes):
+    """Check optional retrieval separately so a failure never masks core readiness."""
+    from app.text_indexes import FULLTEXT, VECTOR
+    from app.text_release import resolve_text
+
+    online = {row["name"] for row in indexes if row["state"] == "ONLINE"}
+    configured = env_flag("ETHNOMED_TEXT_RETRIEVAL")
+    sharing = env_flag("ETHNOMED_AGENT_TEXT_SHARING")
+    details = {"configured": configured, "published": False, "text_release_id": None,
+               "fulltext_index_online": FULLTEXT in online, "vector_index_online": VECTOR in online,
+               "embeddings_ready": False, "sharing_configured": sharing, "sharing_allowed": False}
+
+    if not any(row["name"] in {"text_state_id", FULLTEXT, VECTOR} for row in indexes):
+        return details, {"text": False, "vector": False}
+
+    @unit_of_work(timeout=2)
+    def probe(tx):
+        snapshot = resolve_text(tx, core)
+        if not snapshot:
+            return None, False
+        release = snapshot["id"]
+        if VECTOR not in online:
+            return release, False
+        chunks = json.loads(snapshot["counts_json"])["chunks"]
+        complete = chunks > 0 and tx.run(_EMBEDDING_COVERAGE, id=release, chunks=chunks).single()["complete"]
+        return release, complete
+
+    try:
+        release, embeddings = handle.execute_read(probe)
+    except (Neo4jError, ServiceUnavailable, SessionExpired, OSError, KeyError, TypeError, ValueError):
+        details.update(published=None, probe_failed=True)
+        return details, {"text": False, "vector": False}
+    available = bool(configured and release and FULLTEXT in online)
+    details.update(published=bool(release), text_release_id=release,
+                   embeddings_ready=embeddings, sharing_allowed=available and sharing)
+    return details, {"text": available, "vector": bool(configured and embeddings)}
 
 
 def status() -> dict:
@@ -179,6 +225,10 @@ def status() -> dict:
             'evidence_snapshot':extensions['evidence_release_id'],'identity_snapshot':extensions['identity_release_id'],
             'indexes_ready':indexes_ready,'missing_indexes':missing_indexes,'indexes':indexes,
             'capabilities':{'core_graph':True,'source_ledger':bool(pinned.evidence_release_id),
-                'entity_resolution':bool(pinned.identity_release_id),'text':False,'vector':False}}
+                'entity_resolution':bool(pinned.identity_release_id)}}
     with session() as handle:
-        return handle.execute_read(run)
+        result = handle.execute_read(run)
+        details, capabilities = _text_status(handle, result['read_context']['core_release_id'], result['indexes'])
+        result['text_retrieval'] = details
+        result['capabilities'].update(capabilities)
+        return result

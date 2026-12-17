@@ -15,7 +15,14 @@ EXACT = " UNION ".join("MATCH (n:"+label+" {release_id:$core,id:$query}) RETURN 
     RETURN properties(n) AS item,labels(n)[0] AS entity_type,a.kind AS reason
     UNION
     MATCH (a:Identifier {release_id:$identity,lookup:$normalized})-[:RESOLVES_TO]->(n {release_id:$core})
-    RETURN properties(n) AS item,labels(n)[0] AS entity_type,a.namespace AS reason"""
+    RETURN properties(n) AS item,labels(n)[0] AS entity_type,a.namespace AS reason
+    UNION
+    MATCH (a:Identifier {release_id:$identity,normalized:$normalized})-[:RESOLVES_TO]->(n {release_id:$core})
+    WHERE ($entity_type IS NULL OR a.entity_type=$entity_type)
+      AND ((n:Target AND a.entity_type='Target' AND a.namespace ENDS WITH ':gene_symbol')
+        OR (n:Compound AND a.entity_type='Compound'
+            AND (a.namespace ENDS WITH ':cas_no' OR a.namespace ENDS WITH ':inchikey')))
+    RETURN properties(n) AS item,a.entity_type AS entity_type,a.namespace AS reason"""
 FUZZY = """MATCH (a:Alias {release_id:$identity}) WHERE a.normalized CONTAINS $normalized
     MATCH (a)-[:RESOLVES_TO]->(n {release_id:$core})
     WITH DISTINCT n ORDER BY n.id LIMIT $limit

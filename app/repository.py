@@ -25,16 +25,35 @@ def records(sql: str, parameters=()) -> list[dict]:
         return [dict(row) for row in db.execute(sql, parameters)]
 
 
+def _metadata(db) -> dict:
+    metadata = {}
+    for row in db.execute("SELECT key,value FROM metadata"):
+        try:
+            metadata[row["key"]] = json.loads(row["value"])
+        except (ValueError, TypeError):
+            metadata[row["key"]] = row["value"]
+    # Existing demos embedded the disclosure in the enum. Normalize on read
+    # without rewriting a user's historical snapshot.
+    kind = metadata.setdefault("data_kind", "historical-subset")
+    if isinstance(kind, str) and kind.partition(":")[0].strip().casefold() == "synthetic":
+        metadata["data_kind"] = "synthetic"
+        if ":" in kind:
+            metadata.setdefault("data_notice", kind.partition(":")[2].strip())
+    return metadata
+
+
+def snapshot_kind() -> str | None:
+    if not database_path().exists():
+        return None
+    with connect() as db:
+        return _metadata(db)["data_kind"]
+
+
 def stats() -> dict:
     tables = ("herbs", "compounds", "targets", "herb_compound", "compound_target", "documents")
     with connect() as db:
         counts = {table: db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in tables}
-        metadata = {}
-        for row in db.execute("SELECT key,value FROM metadata"):
-            try:
-                metadata[row["key"]] = json.loads(row["value"])
-            except (ValueError, TypeError):
-                metadata[row["key"]] = row["value"]
+        metadata = _metadata(db)
     return {"version": "ethnomedone-0.1.0", "counts": counts, "snapshot": metadata}
 
 

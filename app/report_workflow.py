@@ -42,6 +42,10 @@ def _compound_records(result):
         name = item.get("name") or item["id"]
         relation = row.get("relation_id") or f"hc:{result['herb']['id']}:{item['id']}"
         doc = by_relation.get(relation)
+        if (doc and doc.get("source") == "SYNTHETIC" and doc["id"].startswith("hc:")
+                and name not in doc.get("text", "") and item["id"] in doc.get("text", "")):
+            # Legacy SQLite demos only attested to the endpoint IDs.
+            name = item["id"]
         if not doc or name not in doc.get("text", ""):
             raise WorkflowError("缺少能核对成分名称的关系证据，请检查所选版本。")
         records.append({"id": item["id"], "name": name, "citation_id": doc["id"]})
@@ -546,6 +550,13 @@ class ResearchReportWorkflow:
                         raise WorkflowError("当前版本缺少成分计数凭据。")
                     analysis["compound_count_id"] = citation_ids[0]
                     analysis["compound_records"] = _compound_records(result)
+                    overview_doc = result["citations"][0]
+                    if (state["data_backend"] == "sqlite-baseline" and state.get("data_kind") == "synthetic"
+                            and overview_doc["id"] == f"herb:{herb_id}"
+                            and f"程序构造关系为{analysis['compound_total']}条" in overview_doc.get("text", "")):
+                        # Quote the original synthetic scope; this snapshot's
+                        # overview did not explicitly name the relation type.
+                        analysis["compound_overview"] = overview_doc["text"]
             if overview or paths:
                 result = self._call(state, audits, "get_targets", {"herb_id": herb_id, "limit": 10})
                 ids = [row["id"] for row in result.get("citations", [])]
@@ -693,7 +704,7 @@ class ResearchReportWorkflow:
                 name = entity.get("name", entity["id"])
                 if analysis.get("compound_count_id"):
                     claims.append({
-                        "text": f"{name}收录 {analysis['compound_total']} 条药材—成分关系。",
+                        "text": analysis.get("compound_overview") or f"{name}收录 {analysis['compound_total']} 条药材—成分关系。",
                         "citation_ids": [analysis["compound_count_id"]],
                     })
                     for record in analysis["compound_records"]:

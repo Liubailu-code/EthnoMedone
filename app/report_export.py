@@ -85,10 +85,10 @@ def _markdown(payload: dict) -> str:
 def _csv(payload: dict) -> str:
     output = io.StringIO(newline="")
     writer = csv.writer(output)
-    writer.writerow(("claim", "citation_id"))
+    writer.writerow(("claim", "citation_id", "data_kind"))
     for claim in payload["report"].get("claims", []):
         for identifier in claim["citation_ids"]:
-            writer.writerow((claim["text"], identifier))
+            writer.writerow((claim["text"], identifier, payload["data_kind"] or ""))
     return "\ufeff" + output.getvalue()
 
 
@@ -98,6 +98,9 @@ def _bibtex(payload: dict) -> str:
         identifier = item["id"]
         title = str(item.get("title") or identifier).replace("{", "").replace("}", "")
         source = str(item.get("source_locator") or item.get("source") or "").replace("{", "").replace("}", "")
+        if payload["data_kind"]:
+            kind = str(payload["data_kind"]).replace("{", "").replace("}", "")
+            source = f"{kind} · {source}"
         entries.append(f"@misc{{ethnomed{index},\n  title = {{{title}}},\n  note = {{{source} · {identifier}}}\n}}")
     return "\n\n".join(entries) + "\n"
 

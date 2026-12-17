@@ -83,3 +83,38 @@ def test_measurements_remain_bound_to_their_own_activity_type():
     assert validate_claims(payload, pool)[2]
     payload["claims"][0]["text"] = "IC50 < 20 nM"
     assert not validate_claims(payload, pool)[2]
+
+
+@pytest.mark.parametrize("claim, citation, valid", [
+    ("合成甲药的成分包括合成甲素。", "method", False),
+    ("合成甲药的成分包括合成乙素。", "hc", False),
+    ("合成甲药的关联靶点包括合成甲素。", "hc", False),
+    ("C0000001 → H0000001", "hc", False),
+    ("H0000001 → C0000001", "hc", True),
+    ("合成甲药的成分包括合成甲素。", "hc", True),
+    ("合成甲素的关联靶点包括样例靶点。", "ct", True),
+    ("合成甲素的成分包括样例靶点。", "ct", False),
+])
+def test_nonnumeric_graph_claim_requires_endpoints_and_predicate(claim, citation, valid):
+    from app import service
+
+    pool = {
+        "method": service.METHOD,
+        "hc": {"text": "合成甲药 → 合成甲素；来源 TEST。", "entity_id": "H0000001",
+               "object_id": "C0000001", "predicate": "CONTAINS"},
+        "ct": {"text": "合成甲素 → 样例靶点；来源 TEST。", "entity_id": "C0000001",
+               "object_id": "T0000001", "predicate": "HAS_TARGET_ASSOCIATION"},
+    }
+    payload = {"claims": [{"text": claim, "citation_ids": [citation]}]}
+    claims, _, errors = validate_claims(payload, pool)
+    assert bool(claims) == valid and bool(errors) != valid
+
+
+def test_overlapping_herb_names_keep_distinct_subjects():
+    trace = [{"items": [{"name": "黄芩", "id": "H0003668"}, {"name": "滇黄芩", "id": "H0003667"}]}]
+    pool = {"q": {"source": "project-query-receipt", "entity_id": "H0003667",
+                  "text": "已发布核心版本 test；范围 H0003667；药材—成分关系总数 616；本页 20 条。"}}
+    payload = {"claims": [{"text": "滇黄芩有 616 个成分。", "citation_ids": ["q"]}]}
+    assert not validate_claims(payload, pool, tool_results=trace)[2]
+    payload["claims"][0]["text"] = "黄芩有 616 个成分。"
+    assert validate_claims(payload, pool, tool_results=trace)[2] == ["entity_mismatch"]

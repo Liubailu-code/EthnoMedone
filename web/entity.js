@@ -1,3 +1,4 @@
+import { examples } from './examples.js';
 import { $, node, appendTableRows, sourceLink } from './ui.js';
 import { entityLink, entityUrl } from './entity-links.js';
 import { formatActivity } from './evidence-ui.js';
@@ -365,12 +366,7 @@ async function initialize() {
 
   $('#entity-kind').textContent = `${KIND_LABELS[kind]}档案`;
   $('#kind-label').textContent = KIND_LABELS[kind];
-  $('#scope').textContent =
-    data.backend === 'sqlite-baseline'
-      ? '历史子集模式'
-      : data.data_mode === 'synthetic'
-        ? '演示数据'
-        : '知识图谱';
+  $('#scope').textContent = examples(data).label;
 
   $('#entity-name').textContent = data.item.name || data.item.gene_symbol || id;
   $('#entity-id').textContent = [id, data.item.latin_name, data.item.gene_symbol].filter(Boolean).join(' · ');

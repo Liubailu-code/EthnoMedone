@@ -1,6 +1,8 @@
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 
 from app import entity_resolution, graph, graph_analysis, service
 from app import evidence as graph_evidence
@@ -79,6 +81,8 @@ def entity_detail(
         result = baseline(entity_type, entity_id)
         if result is None:
             raise HTTPException(404, "当前历史子集未收录该实体")
+        if service.snapshot_kind() == "synthetic":
+            return {**result, "data_mode": "synthetic", "limitation": "合成演示数据，仅用于测试检索功能。"}
         return result
     return graph_entity_detail(entity_type, entity_id, profile_release_id, ctx)
 
@@ -144,7 +148,26 @@ def graph_compare(
     )
 
 
-@router.get("/api/graph/compare-many")
+def _analysis_response(result):
+    # The tool and MCP callers keep their domain errors. HTTP clients also
+    # receive a non-success status and a localized message for display.
+    if result.get("error") == "unknown_herb":
+        return JSONResponse({**result, "detail": "当前发布版本未收录指定药材，请核对药材 ID。"}, status_code=404)
+    return result
+
+
+def _analysis_error(code, message):
+    return JSONResponse({"error": code, "detail": message}, status_code=422)
+
+
+_ANALYSIS_RESPONSES = {
+    404: {"description": "指定药材未收录，返回 unknown_herb 及固定版本信息。"},
+    409: {"description": "发布版本不存在或不兼容。"},
+    422: {"description": "查询参数无效。"},
+}
+
+
+@router.get("/api/graph/compare-many", responses=_ANALYSIS_RESPONSES)
 def graph_compare_many(
     herb_ids: list[str] = Query(min_length=2, max_length=5),
     source: str = Query(default="", max_length=100),
@@ -153,14 +176,16 @@ def graph_compare_many(
 ):
     try:
         args = graph_analysis.CompareManyArgs(herb_ids=herb_ids, source=source, limit=limit)
-        return graph_analysis.compare_many(args, context=ctx)
-    except (ValueError, TypeError) as exc:
-        raise HTTPException(422, str(exc)) from exc
+    except ValidationError:
+        if len(set(herb_ids)) != len(herb_ids):
+            return _analysis_error("duplicate_herb", "药材 ID 重复，请选择不同的药材。")
+        return _analysis_error("invalid_herb_id", "请使用药材 ID，每项由 H 和 7 位数字组成。")
+    return _analysis_response(graph_analysis.compare_many(args, context=ctx))
 
 
-@router.get("/api/graph/target-summary")
+@router.get("/api/graph/target-summary", responses=_ANALYSIS_RESPONSES)
 def graph_target_summary(
-    herb_id: str = Query(pattern=r"^H\d{7}$"),
+    herb_id: str = Query(max_length=100),
     source: str = Query(default="", max_length=100),
     activity_type: str = Query(default="", max_length=100),
     max_exact_value_nm: float | None = Query(default=None, gt=0),
@@ -175,9 +200,13 @@ def graph_target_summary(
             max_exact_value_nm=max_exact_value_nm,
             limit=limit,
         )
-        return graph_analysis.summarize_targets(args, context=ctx)
-    except (ValueError, TypeError) as exc:
-        raise HTTPException(422, str(exc)) from exc
+    except ValidationError as exc:
+        if any(error["loc"] == ("herb_id",) for error in exc.errors()):
+            return _analysis_error("invalid_herb_id", "请使用药材 ID，由 H 和 7 位数字组成。")
+        if max_exact_value_nm is not None and not activity_type.strip():
+            return _analysis_error("missing_activity_type", "设置数值阈值时必须同时指定活性类型。")
+        return _analysis_error("invalid_activity_threshold", "活性阈值必须是大于零的有限数值。")
+    return _analysis_response(graph_analysis.summarize_targets(args, context=ctx))
 
 
 @router.get("/api/graph/compounds/{compound_id}/herbs")

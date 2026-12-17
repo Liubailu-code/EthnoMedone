@@ -1,3 +1,4 @@
+import { examples } from './examples.js';
 import { api } from './api.js';
 import { $, node } from './ui.js';
 import { entityLink } from './entity-links.js';
@@ -583,7 +584,21 @@ if (review) {
   $('#report-history-more').addEventListener('click', () => renderRecentReports(true));
   $('#report-history-refresh').addEventListener('click', () => renderRecentReports());
 
-  document.querySelectorAll('[data-report-template]').forEach((btn) => {
+  const templates = document.querySelectorAll('[data-report-template]');
+  api('/api/stats').then((data) => {
+    const { names, ids, sqlite } = examples(data);
+    const [first, second] = names;
+    const subjects = sqlite ? names : ids;
+    const question = sqlite ? `${second}有哪些成分？` : `${first}和${second}有哪些共同成分？`;
+    const selection = sqlite ? second : ids.join('\n');
+    templates[0].textContent = sqlite ? `${second}的化学成分` : `${first} × ${second} 共同成分`;
+    templates[0].dataset.reportTemplate = `${question}|${selection}`;
+    templates[1].textContent = `${first}的化学成分`;
+    templates[1].dataset.reportTemplate = `${first}有哪些成分？|${subjects[0]}`;
+    $('#report-question').placeholder = question;
+    $('#report-subjects').placeholder = selection;
+  }).catch(() => templates.forEach((btn) => { btn.hidden = true; }));
+  templates.forEach((btn) => {
     btn.addEventListener('click', () => {
       const [q, subj] = btn.dataset.reportTemplate.split('|');
       $('#report-question').value = q || '';

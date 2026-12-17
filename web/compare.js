@@ -9,7 +9,7 @@ import {
   sourceLink,
   nextPage,
   guarded,
-  initGraph,
+  initDatabase,
   initializePage
 } from './ui.js';
 import { entityLink } from './entity-links.js';
@@ -368,8 +368,17 @@ document.querySelectorAll('[data-target-example]').forEach((btn) => {
 
 /* ===== Initialization ===== */
 initializePage(async () => {
-  const status = await initGraph();
+  const status = await initDatabase();
+  if (status.backend === 'sqlite-baseline') {
+    const notice = node('p', '关联分析需要 Neo4j 图谱。当前 SQLite 子集支持药材和成分查询。', 'panel-description');
+    const link = node('a', '前往本草探索', 'button secondary');
+    link.href = '/herbs.html';
+    $('.graph-main').replaceChildren(notice, link);
+    return;
+  }
   if (status.data_mode === 'synthetic') {
+    if ($('#many-herbs')) $('#many-herbs').placeholder = '合成甲药\n合成乙药';
+    $('#target-source').placeholder = '例如 TEST';
     $('#target-query').placeholder = '例如 T0000001（合成靶点）';
     const rPresets = $('#reverse-presets');
     if (rPresets) {
@@ -384,6 +393,15 @@ initializePage(async () => {
     }
   }
 
+  if (status.data_mode !== 'synthetic') {
+    $('#target-source').placeholder = '例如 NPASS，留空显示全部';
+    for (const button of document.querySelectorAll('[data-target-example]')) {
+      const q = button.dataset.targetExample;
+      api('/api/graph/resolve', { q, entity_type: 'Target', limit: 1 })
+        .then((out) => { button.hidden = !out.items.length; })
+        .catch(() => { button.hidden = true; });
+    }
+  }
   setMode(activeMode, false);
 
   const firstParam = params.get('first');

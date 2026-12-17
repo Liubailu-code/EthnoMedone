@@ -93,7 +93,7 @@ def main():
         page.route("**/*", lambda route: route.abort())
         page.route("http://fixture.invalid/", lambda route: route.fulfill(
             content_type="text/html", body='<meta charset="UTF-8"><link rel="stylesheet" href="/graph.css"><body>'))
-        for file in ("ui.js", "evidence-ui.js", "local-graph.js", "graph.css"):
+        for file in ("examples.js", "ui.js", "evidence-ui.js", "local-graph.js", "graph.css"):
             page.route(f"http://fixture.invalid/{file}", lambda route: route.fulfill(path=WEB / route.request.url.split('/')[-1]))
         page.goto("http://fixture.invalid/")
         sources(page)

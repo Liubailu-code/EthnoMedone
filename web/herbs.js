@@ -1,3 +1,4 @@
+import { examples } from './examples.js';
 import {
   $,
   readScope,
@@ -334,8 +335,18 @@ const picker = herbPicker(
 );
 
 initializePage(async () => {
-  await initDatabase();
+  const data = await initDatabase();
+  const { names, demoGraph } = examples(data);
+  document.querySelectorAll('[data-graph-query]').forEach((button, index) => {
+    if (!names[index]) button.hidden = true;
+    else button.dataset.graphQuery = button.textContent = names[index];
+  });
+  if (demoGraph) {
+    $('#query').placeholder = '如合成甲药、H0000001';
+    $('#graph-source').placeholder = $('#paths-source').placeholder = '如 TEST，留空显示全部';
+  }
   if (pageBackend === 'sqlite-baseline') {
+    $('.page-intro .intro').textContent = '当前 SQLite 子集提供药材与成分检索。图谱和靶点路径需启用 Neo4j。';
     $('#tab-graph').hidden = true;
     $('#tab-paths').hidden = true;
     updateViewTabs('compounds');

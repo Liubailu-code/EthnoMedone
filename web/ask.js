@@ -1,3 +1,4 @@
+import { examples } from './examples.js';
 import { readContext } from './ui.js';
 import { api } from './api.js';
 
@@ -323,6 +324,7 @@ async function askQuestion(question) {
   $('#answer-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
 
   try {
+    if (state.sqlite && readContext.core_release_id) throw new Error('此链接指定了图谱版本，SQLite 子集无法读取该版本。');
     if (q.length < 2) throw new Error('问题至少需要两个字。');
     const data = await api(
       '/api/research',
@@ -335,6 +337,10 @@ async function askQuestion(question) {
       90000
     );
     if (serial !== state.askSerial) return;
+    if ($('#question-input').value.trim() !== q) {
+      $('#answer-panel').hidden = true;
+      return;
+    }
     renderAnswer(data, q);
   } catch (error) {
     if (serial !== state.askSerial) return;
@@ -361,6 +367,7 @@ async function askQuestion(question) {
 
 document.querySelectorAll('[data-question]').forEach((button) => {
   button.addEventListener('click', () => {
+    if (state.asking) return;
     setQuestion(button.dataset.question, false);
     askQuestion(button.dataset.question);
   });
@@ -406,15 +413,18 @@ document.querySelectorAll('[data-tab]').forEach((button) => {
 async function initialize() {
   try {
     const data = await api('/api/stats');
-    const synthetic = data.snapshot?.data_kind === 'synthetic';
+    const { synthetic, sqlite, names, label } = examples(data);
+    state.sqlite = sqlite;
     const noteEl = $('#demo-scope-note');
-    noteEl.textContent = synthetic
-      ? '演示数据模式（合成样例）'
-      : data.backend === 'sqlite-baseline'
-        ? '历史数据模式（SQLite 子集）'
-        : '已连接知识图谱';
-    noteEl.dataset.mode = synthetic ? 'synthetic' : data.backend === 'sqlite-baseline' ? 'historical' : 'live';
-
+    noteEl.textContent = label;
+    noteEl.dataset.mode = synthetic ? 'synthetic' : sqlite ? 'historical' : 'live';
+    const questions = [`${names[0]}有哪些成分？`, `${names[0]}和${names[1]}有哪些共同成分？`];
+    document.querySelectorAll('[data-question]').forEach((button, i) => {
+      if (!questions[i]) return;
+      button.dataset.question = questions[i];
+      button.replaceChildren(button.querySelector('span'), document.createTextNode(questions[i]));
+    });
+    $('#mode-select option[value="offline"]').textContent = sqlite ? '离线子集检索' : '离线图谱检索';
     const option = $('#mode-select option[value="llm"]');
     option.disabled = !data.capabilities?.research_llm;
     option.textContent = data.capabilities?.research_llm ? '模型辅助整理' : '模型辅助整理 · 未配置';

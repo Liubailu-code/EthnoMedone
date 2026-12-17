@@ -19,7 +19,7 @@ def check(page):
         nonlocal revision
         req = route.request
         path = urlsplit(req.url).path
-        if path in ("/relation-review.html", "/relation-review.js", "/api.js", "/ui.js"):
+        if path in ("/relation-review.html", "/relation-review.js", "/api.js", "/ui.js", "/examples.js"):
             route.fulfill(path=WEB / path[1:])
         elif not path.startswith("/api/relation-review/"):
             route.fulfill(body="", content_type="application/javascript" if path.endswith(".js") else "text/css")

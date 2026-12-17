@@ -1,3 +1,5 @@
+import { examples } from './examples.js';
+
 /** Shared version-bound reads, single-table pagination, and plain DOM helpers. */
 export const $ = (selector) => document.querySelector(selector);
 
@@ -216,9 +218,9 @@ export function candidates(container, result, onChoose, entityLabel = '条目') 
   container.append(list);
 }
 
-export async function initGraph() {
+export async function initGraph(data = null) {
   const requested = { ...readContext };
-  const data = await api('/api/graph/status');
+  data ??= await api('/api/graph/status');
   const keys = ['core_release_id', 'evidence_release_id', 'identity_release_id'];
   if (Object.keys(requested).length && !keys.every((key) => requested[key])) {
     throw new Error('链接缺少完整的核心、证据与名称索引版本，请重新打开实体或使用无版本链接。');
@@ -227,7 +229,7 @@ export async function initGraph() {
   if (!data.ready) throw new Error('图谱数据尚未就绪，请检查数据服务配置。');
   const statusEl = $('#status');
   if (statusEl) {
-    statusEl.textContent = data.data_mode === 'synthetic' ? '演示数据模式（合成样例）' : '已连接知识图谱';
+    statusEl.textContent = examples(data).label;
     statusEl.dataset.mode = data.data_mode || 'live';
     statusEl.title = readContext.core_release_id ? `数据版本：${readContext.core_release_id}` : '';
   }
@@ -256,14 +258,17 @@ export function initializePage(fn) {
 export async function initDatabase() {
   const data = await api('/api/stats');
   pageBackend = data.backend;
-  if (data.backend !== 'sqlite-baseline') return initGraph();
+  if (data.backend !== 'sqlite-baseline') return initGraph(data);
+  if (readContext.core_release_id) {
+    throw new Error('此链接指定了图谱版本，当前 SQLite 子集无法读取。请从首页重新检索。');
+  }
   pin({});
   const statusEl = $('#status');
   if (statusEl) {
-    statusEl.textContent = '历史数据模式（SQLite 子集）';
-    statusEl.dataset.mode = 'historical';
+    statusEl.textContent = examples(data).label;
+    statusEl.dataset.mode = data.data_mode;
   }
   const footerVer = $('#footer-version');
-  if (footerVer) footerVer.textContent = '历史数据模式（SQLite 子集）';
+  if (footerVer) footerVer.textContent = examples(data).label;
   return data;
 }

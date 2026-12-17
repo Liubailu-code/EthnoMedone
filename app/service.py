@@ -20,13 +20,16 @@ def backend():
 
 @contextmanager
 def request_scope(context=None):
-    if backend()=='sqlite-baseline':
-        yield None; return
-    with graph.session() as h:
-        pinned,snapshot=h.execute_read(lambda tx:resolve(tx,context,require_evidence=True))
-    if not pinned.identity_release_id:raise graph.GraphUnavailable('别名与标识解析尚未发布。')
+    if backend() == 'sqlite-baseline':
+        pinned, kind = None, repository.snapshot_kind()
+    else:
+        with graph.session() as h:
+            pinned, snapshot = h.execute_read(lambda tx: resolve(tx, context, require_evidence=True))
+        if not pinned.identity_release_id:
+            raise graph.GraphUnavailable('别名与标识解析尚未发布。')
+        kind = snapshot.get('data_kind')
     token=_current.set(pinned)
-    kind_token=_snapshot_kind.set(snapshot.get('data_kind'))
+    kind_token=_snapshot_kind.set(kind)
     try:yield pinned
     finally:
         _snapshot_kind.reset(kind_token)
@@ -36,12 +39,26 @@ def request_scope(context=None):
 def context():return _current.get()
 
 
-def snapshot_kind():return _snapshot_kind.get()
+def snapshot_kind():
+    kind = _snapshot_kind.get()
+    # A deterministic report can be created before entering its read scope.
+    if kind is None and backend() == 'sqlite-baseline':
+        return repository.snapshot_kind()
+    return kind
 
 
-def stats():
-    if backend()=='sqlite-baseline':return {**repository.stats(),'backend':'sqlite-baseline','data_mode':'historical-subset','capabilities':{'vector':False,'text':True}}
-    result=graph.status()
+def data_mode(kind=None):
+    if kind is None:
+        kind = snapshot_kind()
+    return 'historical-subset' if backend() == 'sqlite-baseline' and kind != 'synthetic' else kind
+
+
+def stats(*, graph_status=None):
+    if backend() == 'sqlite-baseline':
+        data = repository.stats()
+        mode = data_mode(data['snapshot'].get('data_kind'))
+        return {**data, 'backend':'sqlite-baseline', 'data_mode':mode, 'capabilities':{'vector':False,'text':True}}
+    result=graph_status if graph_status is not None else graph.status()
     return {**result,'counts':json.loads(result['snapshot']['counts_json']),'version':result['snapshot']['id']}
 
 

@@ -73,15 +73,16 @@ def call_readonly(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if any(key in args and args[key] is not False for key in ("rerank", "include_graph_context")):
             raise ValueError("external reranking and graph expansion are not available through MCP")
     with service.request_scope(requested) as pinned:
+        metadata = {"backend": service.backend(), "data_mode": service.data_mode()}
         if name == tools.REVIEWED_TEXT_TOOL:
             result = hybrid_retrieval.search(request, context=pinned.dict())
             safe = [item for item in result["items"] if inspect_online_input(item.get("text")).allowed]
             warnings = [*result.get("coverage_warnings", [])]
             if len(safe) != len(result["items"]):
                 warnings.append("excerpt_blocked")
-            return {**result, "items": safe, "citations": safe, "coverage_warnings": warnings}
+            return {**result, **metadata, "items": safe, "citations": safe, "coverage_warnings": warnings}
         result = tools.execute(name, args, source_records=name in tools.SOURCE_REGISTRY)
-        return {**result, "read_context": pinned.dict() if pinned else None}
+        return {**result, **metadata, "read_context": pinned.dict() if pinned else None}
 
 
 class ReadOnlyMCPFacade:
@@ -111,7 +112,7 @@ class ReadOnlyMCPFacade:
         with service.request_scope() as pinned:
             return {
                 **self.server_info(), "read_context": pinned.dict() if pinned else None,
-                "data_mode": service.snapshot_kind() if pinned else "historical-subset",
+                "data_mode": service.data_mode(),
                 "text_release_id": hybrid_retrieval.pin_text_release(pinned.core_release_id)
                 if pinned and reviewed_text_enabled() else None,
                 "data_boundaries": [

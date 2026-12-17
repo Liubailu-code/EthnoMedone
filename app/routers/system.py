@@ -1,11 +1,13 @@
 import time
 from threading import Lock
+from pathlib import Path
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from app import graph, service
 from app.config import llm_configured
+from app.settings import env_text
 from app.interactive_agent import online_enabled
 
 router = APIRouter()
@@ -33,11 +35,11 @@ def cached(request: Request, name, loader):
 @router.get("/api/ready")
 def readiness(request: Request):
     if service.backend() == "sqlite-baseline":
-        service.stats()
+        data = service.stats()
         return {
             "ready": True,
             "backend": "sqlite-baseline",
-            "data_mode": "historical-subset",
+            "data_mode": data["data_mode"],
             "capabilities": {"core_graph": False, "vector": False},
         }
     result = cached(request, "graph", graph.status)
@@ -51,9 +53,18 @@ def health():
 
 @router.get("/api/stats")
 def stats(request: Request):
-    data = cached(request, "stats", service.stats) if service.backend() == "neo4j" else service.stats()
+    if service.backend() == "neo4j":
+        data = service.stats(graph_status=cached(request, "graph", graph.status))
+    else:
+        data = service.stats()
     model = llm_configured()
+    root = env_text("ETHNOMED_INGEST_ROOT")
+    try:
+        staging = bool(root and Path(root).expanduser().is_dir())
+    except (OSError, RuntimeError, ValueError):
+        staging = False
     return {
         **data,
-        "capabilities": {**data["capabilities"], "llm": model, "research_llm": model and online_enabled()},
+        "capabilities": {**data["capabilities"], "llm": model, "research_llm": model and online_enabled(),
+                         "ingest_staging": staging},
     }

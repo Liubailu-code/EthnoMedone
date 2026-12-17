@@ -38,6 +38,9 @@ _NAMED_SUBJECT = re.compile(
     r"^(?:药材\s*)?([^，。；、：,;:]{1,80}?)\s*(?:的(?:关联)?(?:成分|靶点|来源)|"
     r"(?:共有|有|含有|包含|涉及|收录)\s*\d+)"
 )
+_GRAPH_RELATION = re.compile(
+    r"^(.{1,160}?)\s*(→|的(?:关联)?(?:成分|靶点)(?:包括|有|为|是)|含有)\s*(.+?)。?$"
+)
 _NUMBER = re.compile(
     r"(?<![A-Za-z0-9.])(?:(<=|>=|[<>=≤≥]|不超过|小于等于|大于等于|小于|大于)\s*)?"
     r"(-?\d+(?:\.\d+)?)(?:\s*([A-Za-zμµ/%]+))?"
@@ -105,7 +108,15 @@ def _entity_index(tool_results):
             entity = row.get("item", row)
             if isinstance(entity, dict) and entity.get("name") and _ENTITY.fullmatch(str(entity.get("id"))):
                 names.setdefault(entity["name"], set()).add(entity["id"])
-    return names
+    return dict(sorted(names.items(), key=lambda pair: len(pair[0]), reverse=True))
+
+
+def _mentioned(text, names):
+    # Consume longer names first. 滇黄芩 must not imply a second mention of 黄芩.
+    for name in names:
+        if name in text:
+            yield name
+            text = text.replace(name, "\0")
 
 
 def _facts(text):
@@ -119,6 +130,26 @@ def _facts(text):
         yield value, unit, _OPERATORS.get(operator, operator), _METRIC_NAMES.get(field, field)
 
 
+def _relation_error(text, row, passage):
+    relation = _GRAPH_RELATION.match(text)
+    if not relation or re.match(r"\d+\s*(个|条|种)", relation[3]):
+        return None  # Aggregate claims are checked against the count fields.
+    if row.get("source") == "project-method":
+        return "relation_mismatch"
+    subject, wording, target = relation.groups()
+    if row.get("predicate"):
+        predicate = "HAS_TARGET_ASSOCIATION" if "靶点" in wording else "CONTAINS"
+        if wording != "→" and row["predicate"] != predicate:
+            return "relation_mismatch"
+        # Only the two endpoints count, never a name in the locator or notes.
+        left, _, right = passage.partition("；")[0].partition(" → ")
+        if subject not in (left, row.get("entity_id")) or target not in (right, row.get("object_id")):
+            return "entity_mismatch"
+    elif row.get("source") == "project-query-receipt" and target not in passage:
+        return "entity_mismatch"
+    return None
+
+
 def _unsupported(text, row, names):
     passage = str(row.get("text") or "")
     if _quote(passage) == _quote(text):
@@ -126,14 +157,17 @@ def _unsupported(text, row, names):
     # Neither opaque IDs, release dates nor page metadata are numerical evidence.
     if row.get("source") == "project-query-receipt" and "已发布核心版本" in passage:
         passage = passage.partition("；")[2]
+    if error := _relation_error(text, row, passage):
+        return error
     scope = set(_ENTITY.findall(passage)) | {row.get("entity_id"), row.get("object_id")}
-    for name, ids in names.items():
-        if len(ids) == 1 and name in passage:
-            scope.update(ids)
+    mentioned = set(_mentioned(passage, names))
+    for name in mentioned:
+        if len(names[name]) == 1:
+            scope.update(names[name])
     if set(_ENTITY.findall(text)) - scope:
         return "entity_mismatch"
-    for name, ids in names.items():
-        if name in text and name not in passage and ids.isdisjoint(scope):
+    for name in _mentioned(text, names):
+        if name not in mentioned and names[name].isdisjoint(scope):
             return "entity_mismatch"
     # A fabricated subject might never have appeared in the tool trace.
     # Require explicit subjects on graph counts to be resolved in this scope.

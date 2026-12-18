@@ -4,6 +4,53 @@
  */
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+function initNavigation() {
+  const nav = document.querySelector('.site-nav');
+  if (!nav) return;
+  const strip = nav.parentElement;
+  const previous = strip.querySelector('.previous');
+  const next = strip.querySelector('.next');
+  const update = () => {
+    previous.disabled = nav.scrollLeft < 1;
+    next.disabled = nav.scrollWidth - nav.clientWidth - nav.scrollLeft < 1;
+  };
+  const layout = () => {
+    const fits = nav.scrollWidth <= strip.clientWidth + 1;
+    previous.hidden = next.hidden = fits;
+    const current = nav.querySelector('.active');
+    if (!fits && current) {
+      nav.scrollLeft = current.offsetLeft + (current.offsetWidth - nav.clientWidth) / 2;
+    }
+    update();
+  };
+  previous.addEventListener('click', () => nav.scrollBy({ left: -nav.clientWidth, behavior: reducedMotion ? 'instant' : 'smooth' }));
+  next.addEventListener('click', () => nav.scrollBy({ left: nav.clientWidth, behavior: reducedMotion ? 'instant' : 'smooth' }));
+  nav.addEventListener('scroll', update, { passive: true });
+  new ResizeObserver(layout).observe(strip);
+  document.fonts.ready.then(layout);
+  layout();
+}
+
+function initTabs() {
+  for (const list of document.querySelectorAll('[role="tablist"]')) {
+    list.addEventListener('keydown', (event) => {
+      const tabs = [...list.querySelectorAll('[role="tab"]:enabled:not([hidden])')];
+      const index = tabs.indexOf(event.target);
+      if (index < 0) return;
+      const next = { Home: 0, End: tabs.length - 1, ArrowLeft: index - 1, ArrowRight: (index + 1) % tabs.length }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      const tab = tabs.at(next);
+      tab.focus();
+      tab.click();
+    });
+  }
+  if (document.body.dataset.defaultTab || document.body.dataset.defaultMode) {
+    // Reconstruct every view from its pinned URL, including browser back / forward.
+    window.addEventListener('popstate', () => location.reload());
+  }
+}
+
 function initHeaderElevation() {
   const header = document.querySelector('.site-header');
   if (!header) return;
@@ -102,6 +149,8 @@ function initStatCountAnimation() {
 }
 
 function init() {
+  initNavigation();
+  initTabs();
   initHeaderElevation();
   initScrollReveal();
   initDynamicTransitions();

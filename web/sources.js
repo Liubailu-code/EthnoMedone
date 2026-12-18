@@ -102,7 +102,7 @@ initializePage(async () => {
   }
   if (data.data_mode === 'synthetic') {
     exampleHerb = 'H0000001';
-    $('#source-example').textContent = '试试查看：合成甲药的一条成分来源 ↗';
+    $('#source-example').textContent = '试试查看：合成甲药的一条成分来源';
   }
   $('#count-version').textContent = `以下统计来自当前发布 ${data.read_context.core_release_id}。关系出处按链接指定的版本查验，见页尾。`;
   const counts = JSON.parse(data.snapshot.counts_json);

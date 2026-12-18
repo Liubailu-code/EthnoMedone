@@ -16,18 +16,7 @@
   gap: 30px;
 }
 
-.breadcrumbs {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  font: 12px / 1.5 var(--sans);
-  color: var(--muted);
-  margin-bottom: 18px;
-}
 
-.breadcrumbs a:hover {
-  color: var(--brand);
-}
 
 .graph-intro h1 {
   font-size: 32px;
@@ -881,10 +870,6 @@ td:nth-child(2) {
   .graph-intro {
     padding: 22px 0 26px;
   }
-  .breadcrumbs {
-    font-size: 11px;
-    margin-bottom: 14px;
-  }
   .graph-intro h1 {
     font-size: 24px;
     letter-spacing: 1px;
@@ -937,4 +922,18 @@ td:nth-child(2) {
   #related-panel .table-wrap {
     max-height: 500px;
   }
+}
+
+@media (max-width: 520px) {
+  .counts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 14px;
+  }
+  .counts .count {
+    padding-inline: 10px;
+    text-align: center;
+    border-right: 0;
+  }
+  .counts .count:nth-child(odd) { border-right: 1px solid var(--border-subtle); }
+  .counts .count strong { font-size: 18px; }
 }

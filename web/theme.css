@@ -25,12 +25,12 @@
   --kahu: #ebe6da;
   --ink: #332c27;
   --ink-soft: #4e453d;
-  --muted: #7a7065;
+  --muted: #675d53;
   --brand: #8c4c46;
   --brand-dark: #6d3a35;
   --brand-soft: rgba(140, 76, 70, 0.08);
   --gold: #a89368;
-  --gold-deep: #8d764d;
+  --gold-deep: #795b36;
   --gold-soft: rgba(168, 147, 104, 0.14);
   --green: #6c7a5d;
   --blue: #4a728e;
@@ -292,11 +292,77 @@ section {
   margin-top: 3px;
 }
 
-/* Nav with css-inspiration underline sweep */
+.nav-strip {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: 100%;
+}
+
+.nav-scroll {
+  display: grid;
+  place-items: center;
+  flex: 0 0 32px;
+  height: 36px;
+  border: none;
+  padding: 0;
+  background: transparent;
+  color: var(--brand);
+}
+.nav-scroll::before {
+  content: '';
+  width: 9px;
+  height: 9px;
+  border: solid currentColor;
+  border-width: 2px 2px 0 0;
+  transform: rotate(45deg);
+}
+.nav-scroll.previous::before { transform: rotate(-135deg); }
+.nav-scroll:disabled { opacity: .23; }
+.nav-scroll:hover:enabled { background: var(--surface-muted); border-radius: 50%; }
+.nav-strip .site-nav { position: relative; scrollbar-width: none; }
+.site-nav a:focus-visible { outline-offset: -3px; }
+
+.page-trail {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+  padding-block: 10px;
+  font: 13px / 1.65 var(--sans);
+  color: var(--muted);
+}
+.page-trail a:hover, .page-trail [aria-current] { color: var(--brand); }
+.page-trail [aria-hidden] { color: var(--gold-deep); }
+
+@media (max-width: 850px) {
+  .nav-strip { height: 48px; }
+}
+@media (max-width: 700px) {
+  .nav-strip { margin-inline: -10px; }
+  .nav-strip .site-nav a { padding-inline: 3px; }
+}
+
+/* Keep complete Chinese labels between the two scroll controls. */
+@media (max-width: 480px) {
+  .nav-strip .site-nav {
+    gap: 0;
+    scroll-snap-type: x mandatory;
+  }
+  .nav-strip .site-nav > a {
+    flex: 0 0 25%;
+    justify-content: center;
+    scroll-snap-align: start;
+  }
+}
+@media (max-width: 355px) {
+  .nav-strip .site-nav > a { flex-basis: calc(100% / 3); }
+}
+
 .site-nav {
   display: flex;
   align-items: center;
-  gap: 26px;
+  gap: 28px;
   height: 100%;
   font-size: 15px;
   white-space: nowrap;
@@ -651,7 +717,7 @@ section {
   }
 }
 
-@media (max-width: 700px) {
+@media (max-width: 850px) {
   html {
     scroll-padding-top: 122px;
   }
@@ -684,12 +750,10 @@ section {
   }
   .site-nav {
     height: 48px;
-    gap: 18px;
-    justify-content: flex-start;
-    overflow-x: auto;
-    font-size: 13px;
-    flex: none;
-    scrollbar-width: thin;
+    gap: 20px;
+    justify-content: safe center;
+    font-size: 14px;
+    flex: 1 1 auto;
   }
   .site-nav > a::before {
     bottom: 8px;
@@ -699,6 +763,9 @@ section {
     width: 30px;
     height: 6px;
   }
+}
+
+@media (max-width: 700px) {
   .section-heading h2 {
     font-size: 24px;
     letter-spacing: 3px;

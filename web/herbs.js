@@ -2,6 +2,8 @@ import { examples } from './examples.js';
 import {
   $,
   readScope,
+  showTab,
+  visitView,
   readContext,
   contextUrl,
   node,
@@ -26,7 +28,7 @@ if (location.hash === '#compare') {
 
 enableSourceDrawerDelegation();
 
-const VALID_VIEWS = new Set(['compounds', 'graph', 'paths']);
+const VALID_VIEWS = new Set(Array.from(document.querySelectorAll('[data-view]'), (tab) => tab.dataset.view));
 const urlView = new URLSearchParams(location.search).get('view');
 const bodyDefault = document.body.dataset.defaultTab || 'compounds';
 let activeView = VALID_VIEWS.has(urlView) ? urlView : bodyDefault;
@@ -43,25 +45,24 @@ function viewParameters() {
   return { view: activeView !== bodyDefault ? activeView : '', source: appliedSource };
 }
 
-function updateViewTabs(view) {
+function updateViewTabs(view, userAction = false) {
   if (!VALID_VIEWS.has(view)) return;
   if (pageBackend === 'sqlite-baseline' && view !== 'compounds') view = 'compounds';
   activeView = view;
-  document.querySelectorAll('.workspace-tab').forEach((btn) => {
-    const isCurrent = btn.dataset.view === view;
-    btn.classList.toggle('selected', isCurrent);
-    btn.setAttribute('aria-selected', String(isCurrent));
-  });
-  $('#panel-compounds').hidden = view !== 'compounds';
-  $('#panel-graph').hidden = view !== 'graph';
-  $('#panel-paths').hidden = view !== 'paths';
-
+  if (userAction) {
+    $('#graph-source').value = $('#paths-source').value = appliedSource;
+    $('#error').hidden = true;
+  }
+  showTab($(`#tab-${view}`));
+  const direct = $('#direct-page');
+  if (direct) {
+    direct.hidden = pageBackend === 'sqlite-baseline';
+    direct.href = contextUrl('/graph.html', { q: selected?.id, source: appliedSource });
+  }
   if (selected) {
-    history.replaceState(
-      null,
-      '',
-      contextUrl(location.pathname, { q: selected.id, ...viewParameters() })
-    );
+    const url = contextUrl(location.pathname, { q: selected.id, ...viewParameters() });
+    if (userAction) visitView(url);
+    else history.replaceState(null, '', url);
   }
 }
 
@@ -69,6 +70,7 @@ function reset() {
   generation++;
   Object.values(queries).forEach((query) => query.invalidate());
   selected = null;
+  if ($('#direct-page')) $('#direct-page').href = contextUrl('/graph.html');
   loadedTabs.compounds = loadedTabs.graph = loadedTabs.paths = null;
   $('#explore-empty').hidden = false;
   $('#explore-content').hidden = true;
@@ -281,7 +283,7 @@ async function onSelectHerb(herb) {
 document.querySelectorAll('.workspace-tab').forEach((btn) => {
   btn.addEventListener('click', () => {
     const view = btn.dataset.view;
-    updateViewTabs(view);
+    updateViewTabs(view, true);
     if (selected) {
       const serial = generation;
       guarded(null, () => ensureActiveTabLoaded(serial));

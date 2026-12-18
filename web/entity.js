@@ -1,5 +1,5 @@
 import { examples } from './examples.js';
-import { $, node, appendTableRows, sourceLink } from './ui.js';
+import { $, node, appendTableRows, sourceLink, contextUrl, showTab } from './ui.js';
 import { entityLink, entityUrl } from './entity-links.js';
 import { formatActivity } from './evidence-ui.js';
 import { enableSourceDrawerDelegation } from './source-drawer.js';
@@ -327,17 +327,9 @@ async function guarded(button, fn) {
 function initCompoundRelTabs() {
   const tabs = $('#entity-rel-tabs');
   tabs.hidden = false;
-  const setTab = (tab) => {
-    tabs.querySelectorAll('[data-rel-tab]').forEach((btn) => {
-      const active = btn.dataset.relTab === tab;
-      btn.classList.toggle('selected', active);
-      btn.setAttribute('aria-selected', String(active));
-    });
-    $('#panel-rel-primary').hidden = tab !== 'primary';
-    $('#panel-rel-targets').hidden = tab !== 'targets';
-  };
+  showTab($('#rel-tab-primary'));
   tabs.querySelectorAll('[data-rel-tab]').forEach((btn) => {
-    btn.addEventListener('click', () => setTab(btn.dataset.relTab));
+    btn.addEventListener('click', () => showTab(btn));
   });
 }
 
@@ -353,18 +345,10 @@ async function initialize() {
   history.replaceState(null, '', entityUrl(kind, id, context));
   document.title = `${data.item.name || id} · ${KIND_LABELS[kind]}档案 · EthnoMedOne`;
 
-  const parentHref = kind === 'target' ? '/compare.html?tab=reverse' : '/herbs.html';
-  const parentName = kind === 'target' ? '关联分析' : '本草探索';
-  $('#entity-parent').href = parentHref;
-  $('#entity-parent').textContent = parentName;
-  document.querySelectorAll('.site-nav a').forEach((a) => {
-    const active = a.getAttribute('href') === (kind === 'target' ? '/compare.html' : '/herbs.html');
-    a.classList.toggle('active', active);
-    if (active) a.setAttribute('aria-current', 'page');
-    else a.removeAttribute('aria-current');
-  });
-
-  $('#entity-kind').textContent = `${KIND_LABELS[kind]}档案`;
+  const parent = $('.trail-parent');
+  parent.href = kind === 'target' ? contextUrl('/reverse.html', { q: id }, context)
+    : contextUrl('/herbs.html', kind === 'herb' ? { q: id } : {}, context);
+  $('.page-trail [aria-current]').textContent = `${KIND_LABELS[kind]}档案`;
   $('#kind-label').textContent = KIND_LABELS[kind];
   $('#scope').textContent = examples(data).label;
 
@@ -380,13 +364,13 @@ async function initialize() {
   if (data.backend === 'neo4j') {
     if (kind === 'herb') {
       actions.append(
-        actionBtn('查看关联图谱 ↗', `/herbs.html?${new URLSearchParams({ q: id, view: 'graph', ...context })}`, true),
+        actionBtn('查看关联图谱', `/graph.html?${new URLSearchParams({ q: id, ...context })}`, true),
         actionBtn('对比共同成分', `/compare.html?${new URLSearchParams({ first: id, ...context })}`),
         actionBtn('向证据助手提问', `/ask.html?${new URLSearchParams({ q: `${id}有哪些成分？`, ...context })}`)
       );
     } else if (kind === 'target') {
       actions.append(
-        actionBtn('在关联分析中反查 ↗', `/compare.html?${new URLSearchParams({ tab: 'reverse', q: id, ...context })}`, true)
+        actionBtn('在关联分析中反查', `/reverse.html?${new URLSearchParams({ q: id, ...context })}`, true)
       );
     } else if (kind === 'compound') {
       actions.append(actionBtn('返回本草探索', `/herbs.html?${new URLSearchParams(context)}`));

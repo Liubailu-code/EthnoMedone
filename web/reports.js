@@ -734,10 +734,4 @@ window.addEventListener('pageshow', (event) => {
   if (event.persisted) schedule();
 });
 
-const navigation = $('.site-nav');
-const activeLink = navigation?.querySelector('.active');
-if (activeLink && navigation.scrollWidth > navigation.clientWidth) {
-  navigation.scrollLeft = activeLink.offsetLeft - navigation.getBoundingClientRect().left - 15;
-}
-
 if (query.has('run') || review) action(null, () => load(query.get('run') || ''));

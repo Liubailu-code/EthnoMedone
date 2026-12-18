@@ -1,4 +1,5 @@
 """Browser regression for the audited local snapshot and an optional two-release demo."""
+
 import argparse
 import json
 from pathlib import Path
@@ -15,8 +16,16 @@ def compare(page, base):
             first, second, count = pair
             chip = page.locator("[data-pair]").nth(index)
             expect(chip).to_have_text(f"{first} × {second}")
-            chip.click()
+            ids = chip.get_attribute("data-pair").split("|")
+            with page.expect_response("**/api/graph/compare?*") as comparison:
+                chip.click()
+            context = parse_qs(urlsplit(comparison.value.url).query)
+            assert [context["first_id"][0], context["second_id"][0]] == ids
             expect(page.locator("#comparison tbody tr")).to_have_count(count)
+            expected_ids = {row["id"] for row in comparison.value.json()["items"]}
+            assert set(page.locator("#comparison tbody td:nth-child(2)").all_text_contents()) == expected_ids
+            expect(page.locator("#comparison .result-summary-bar")).to_contain_text(first)
+            expect(page.locator("#comparison .result-summary-bar")).to_contain_text(second)
             expect(page.locator("#first")).to_have_value(first)
             expect(page.locator("#second")).to_have_value(second)
     page.goto(f"{base}/compare.html?first=H0002463")
@@ -77,13 +86,16 @@ def herb(page, base):
 def pinned_question(page, base, versions):
     current = page.request.get(base + "/api/stats").json()
     assert current["data_mode"] == "synthetic"
-    old, = [c for c in versions if c != current["read_context"]]
+    (old,) = [c for c in versions if c != current["read_context"]]
     page.goto(f"{base}/entity.html?type=herb&id=H0000002&{urlencode(old)}")
     page.click('#actions a[href^="/ask"]')
     expect(page.locator("#question-input")).to_have_value("H0000002有哪些成分？")
     with page.expect_response("**/api/research*") as pending:
         page.click("#ask-button")
-    assert pending.value.json()["read_context"] == old
+    answer = pending.value.json()
+    assert answer["read_context"] == old
+    assert answer["status"] == "completed"
+    assert f"{versions.index(old) + 1} 条" in answer["answer"]
     assert parse_qs(urlsplit(pending.value.url).query) == {k: [v] for k, v in old.items()}
     expect(page.locator("#answer-signals button")).to_be_visible()
     page.fill("#question-input", "甲")

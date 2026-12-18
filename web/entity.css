@@ -6,23 +6,6 @@
   padding-bottom: 40px;
 }
 
-.breadcrumbs {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  color: var(--muted);
-  font: 12px / 1.5 var(--sans);
-  margin-bottom: 24px;
-  padding: 4px 12px;
-  background: rgba(255, 253, 249, 0.72);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-pill);
-}
-
-.breadcrumbs a:hover {
-  color: var(--brand);
-}
-
 .entity-heading {
   background:
     radial-gradient(ellipse 65% 110% at 92% 0%, rgba(168, 147, 104, 0.14), transparent 65%),
@@ -388,8 +371,5 @@
   .entity-actions .button {
     width: 100%;
   }
-  .breadcrumbs {
-    font-size: 11px;
-    gap: 8px;
-  }
+
 }

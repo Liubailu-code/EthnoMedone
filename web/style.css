@@ -94,7 +94,7 @@
 }
 
 .global-search input::placeholder {
-  color: #9e9384;
+  color: var(--muted);
 }
 
 .global-search button {
@@ -102,7 +102,7 @@
   padding: 0 30px;
   border: none;
   border-radius: 0;
-  background: linear-gradient(135deg, #b0996d 0%, #988055 100%);
+  background: linear-gradient(135deg, #8a693c 0%, #76552d 100%);
   color: #fffdf9;
   white-space: nowrap;
   font-size: 14px;
@@ -113,18 +113,8 @@
   gap: 14px;
 }
 
-.global-search button span {
-  display: inline-block;
-  margin-left: 0;
-  transition: transform var(--t-fast) var(--ease-out);
-}
-
 .global-search button:hover {
   background: linear-gradient(135deg, var(--brand) 0%, var(--brand-dark) 100%);
-}
-
-.global-search button:hover span {
-  transform: translate(3px, -2px);
 }
 
 .search-suggestions {
@@ -139,7 +129,7 @@
 }
 
 .search-suggestions > span {
-  color: #968976;
+  color: var(--muted);
   font-size: 12px;
 }
 
@@ -210,8 +200,6 @@
   width: 34px;
   height: 34px;
   object-fit: contain;
-  opacity: 0.9;
-  filter: drop-shadow(0 2px 4px rgba(140, 114, 74, 0.14));
   flex: none;
 }
 
@@ -231,7 +219,7 @@
 
 .snapshot-note {
   text-align: center;
-  color: #8f8372;
+  color: var(--muted);
   font: 12px / 1.8 var(--sans);
   margin-top: 18px;
 }
@@ -1286,8 +1274,8 @@
   }
   .stat-card {
     justify-content: flex-start;
-    padding: 12px;
-    gap: 9px;
+    padding: 12px clamp(8px, 3vw, 12px);
+    gap: clamp(6px, 2vw, 9px);
   }
   .stat-card img {
     width: 26px;

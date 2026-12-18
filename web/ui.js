@@ -3,7 +3,8 @@ import { examples } from './examples.js';
 /** Shared version-bound reads, single-table pagination, and plain DOM helpers. */
 export const $ = (selector) => document.querySelector(selector);
 
-const VERSION_KEYS = ['core_release_id', 'evidence_release_id', 'identity_release_id', 'profile_release_id'];
+const GRAPH_KEYS = ['core_release_id', 'evidence_release_id', 'identity_release_id'];
+const VERSION_KEYS = [...GRAPH_KEYS, 'profile_release_id'];
 const incoming = new URLSearchParams(location.search);
 
 export let pageBackend = 'neo4j';
@@ -35,6 +36,23 @@ export function contextUrl(path, parameters = {}, context = readContext) {
   }
   const encoded = query.toString();
   return encoded ? `${path}?${encoded}` : path;
+}
+
+export function showTab(tab) {
+  if (!tab) return;
+  const group = tab.closest('[role="tablist"]');
+  for (const button of group.querySelectorAll('[role="tab"]')) {
+    const selected = button === tab;
+    button.classList.toggle('selected', selected);
+    button.setAttribute('aria-selected', String(selected));
+    button.tabIndex = selected ? 0 : -1;
+    document.getElementById(button.getAttribute('aria-controls')).hidden = !selected;
+  }
+}
+
+// Only deliberate view changes add history entries. Applying a result replaces its own URL.
+export function visitView(url) {
+  if (location.pathname + location.search !== url) history.pushState({ view: true }, '', url);
 }
 
 export function node(tag, text, className) {
@@ -141,7 +159,7 @@ export async function guarded(button, fn) {
   if (errorEl) errorEl.hidden = true;
   if (button) button.disabled = true;
   try {
-    if (button && pageBackend !== 'sqlite-baseline' && !readContext.core_release_id) {
+    if (button && pageBackend !== 'sqlite-baseline' && GRAPH_KEYS.some((key) => !readContext[key])) {
       await initGraph();
     }
     return await fn();
@@ -221,16 +239,17 @@ export function candidates(container, result, onChoose, entityLabel = '条目') 
 export async function initGraph(data = null) {
   const requested = { ...readContext };
   data ??= await api('/api/graph/status');
-  const keys = ['core_release_id', 'evidence_release_id', 'identity_release_id'];
-  if (Object.keys(requested).length && !keys.every((key) => requested[key])) {
+  const statusEl = $('#status');
+  if (statusEl) {
+    statusEl.dataset.mode = data.ready ? (data.data_mode || 'live') : 'unavailable';
+    statusEl.textContent = data.ready ? examples(data).label : '图谱尚未就绪';
+  }
+  if (Object.keys(requested).length && !GRAPH_KEYS.every((key) => requested[key])) {
     throw new Error('链接缺少完整的核心、证据与名称索引版本，请重新打开实体或使用无版本链接。');
   }
   pin(requested.core_release_id ? requested : data.read_context);
   if (!data.ready) throw new Error('图谱数据尚未就绪，请检查数据服务配置。');
-  const statusEl = $('#status');
   if (statusEl) {
-    statusEl.textContent = examples(data).label;
-    statusEl.dataset.mode = data.data_mode || 'live';
     statusEl.title = readContext.core_release_id ? `数据版本：${readContext.core_release_id}` : '';
   }
   const footerVer = $('#footer-version');
@@ -259,14 +278,13 @@ export async function initDatabase() {
   const data = await api('/api/stats');
   pageBackend = data.backend;
   if (data.backend !== 'sqlite-baseline') return initGraph(data);
-  if (readContext.core_release_id) {
-    throw new Error('此链接指定了图谱版本，当前 SQLite 子集无法读取。请从首页重新检索。');
-  }
-  pin({});
   const statusEl = $('#status');
   if (statusEl) {
     statusEl.textContent = examples(data).label;
     statusEl.dataset.mode = data.data_mode;
+  }
+  if (Object.keys(readContext).length) {
+    throw new Error('此链接指定了图谱版本，当前 SQLite 子集无法读取。请从首页重新检索。');
   }
   const footerVer = $('#footer-version');
   if (footerVer) footerVer.textContent = examples(data).label;

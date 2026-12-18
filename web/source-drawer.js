@@ -14,6 +14,7 @@ let fullPageLink = null;
 let closeBtn = null;
 let previousFocus = null;
 let requestSerial = 0;
+let background = [];
 
 function ensureDrawer() {
   if (drawerRoot) return;
@@ -34,7 +35,7 @@ function ensureDrawer() {
   headingWrap.append(titleEl, subtitle);
 
   const controls = node('div', undefined, 'source-drawer-controls');
-  fullPageLink = node('a', '独立页查看 ↗', 'source-drawer-ext');
+  fullPageLink = node('a', '独立页查看', 'source-drawer-ext');
   closeBtn = node('button', '×', 'source-drawer-close');
   closeBtn.type = 'button';
   closeBtn.setAttribute('aria-label', '关闭依据溯源面板');
@@ -50,14 +51,28 @@ function ensureDrawer() {
   backdropEl.addEventListener('click', closeSourceDrawer);
   closeBtn.addEventListener('click', closeSourceDrawer);
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && drawerRoot && !drawerRoot.hidden) {
+    if (drawerRoot.hidden) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
       closeSourceDrawer();
+    }
+    if (event.key !== 'Tab') return;
+    const focusable = [...drawerRoot.querySelectorAll('a[href], button:enabled, summary, [tabindex="0"]')]
+      .filter((item) => item.getClientRects().length);
+    const first = focusable[0];
+    const last = focusable.at(-1);
+    if (!drawerRoot.contains(document.activeElement) || document.activeElement === (event.shiftKey ? first : last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first)?.focus();
     }
   });
 }
 
 export function closeSourceDrawer() {
   if (!drawerRoot || drawerRoot.hidden) return;
+  ++requestSerial;
+  for (const element of background) element.inert = false;
+  background = [];
   drawerRoot.classList.remove('is-open');
   backdropEl.classList.remove('is-open');
   drawerRoot.hidden = true;
@@ -72,7 +87,12 @@ export function closeSourceDrawer() {
 export async function openSourceDrawer(relationId, context = readContext) {
   if (!relationId) return;
   ensureDrawer();
-  previousFocus = document.activeElement;
+  if (drawerRoot.hidden) {
+    previousFocus = document.activeElement;
+    background = [...document.body.children].filter((element) =>
+      element !== drawerRoot && element !== backdropEl && !element.inert);
+    for (const element of background) element.inert = true;
+  }
   const serial = ++requestSerial;
   const effectiveContext = context && Object.keys(context).length ? context : readContext;
 
@@ -85,6 +105,7 @@ export async function openSourceDrawer(relationId, context = readContext) {
   drawerRoot.hidden = false;
   document.body.classList.add('drawer-open');
   requestAnimationFrame(() => {
+    if (serial !== requestSerial) return;
     backdropEl.classList.add('is-open');
     drawerRoot.classList.add('is-open');
   });

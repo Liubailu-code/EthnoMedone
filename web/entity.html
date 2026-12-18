@@ -19,14 +19,6 @@
   <!-- site-header -->
 
   <main id="main" class="shell entity-main">
-    <nav class="breadcrumbs" aria-label="当前位置">
-      <a href="/">首页</a>
-      <span>/</span>
-      <a id="entity-parent" href="/herbs.html">本草探索</a>
-      <span>/</span>
-      <span id="entity-kind">实体档案</span>
-    </nav>
-
     <div id="loading" role="status">正在加载实体档案…</div>
     <p id="error" class="error-message" role="alert" hidden></p>
 
@@ -50,19 +42,19 @@
       <section id="relations-section">
         <div class="entity-rel-head">
           <h2 id="related-section-title">关联数据</h2>
-          <div id="entity-rel-tabs" class="workspace-tabs entity-inline-tabs" role="tablist" hidden>
-            <button id="rel-tab-primary" class="workspace-tab selected" type="button" role="tab" aria-selected="true" data-rel-tab="primary">关联药材</button>
-            <button id="rel-tab-targets" class="workspace-tab" type="button" role="tab" aria-selected="false" data-rel-tab="targets">关联靶点</button>
+          <div id="entity-rel-tabs" class="workspace-tabs entity-inline-tabs" role="tablist" aria-label="成分关联" hidden>
+            <button id="rel-tab-primary" class="workspace-tab selected" type="button" role="tab" aria-selected="true" data-rel-tab="primary" aria-controls="panel-rel-primary">关联药材</button>
+            <button id="rel-tab-targets" class="workspace-tab" type="button" role="tab" aria-selected="false" data-rel-tab="targets" aria-controls="panel-rel-targets">关联靶点</button>
           </div>
         </div>
-        <div id="panel-rel-primary">
+        <div id="panel-rel-primary" role="tabpanel" aria-labelledby="rel-tab-primary">
           <p id="related-count" class="muted"></p>
           <div id="related"></div>
           <div class="table-more-row" id="more-wrap" hidden>
             <button id="more" class="button secondary" type="button">加载更多记录</button>
           </div>
         </div>
-        <div id="panel-rel-targets" hidden>
+        <div id="panel-rel-targets" role="tabpanel" aria-labelledby="rel-tab-targets" hidden>
           <p id="targets-count" class="muted"></p>
           <div id="targets"></div>
           <div class="table-more-row" id="more-targets-wrap" hidden>

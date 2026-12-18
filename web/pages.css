@@ -2,16 +2,6 @@
  * Shared Inner Page Structure, Workspace Tabs, Drawer Integration & Refinements
  * Retains classical rice-paper, cinnabar, and warm-gold palette across all pages.
  */
-.site-nav {
-  gap: 28px;
-  font-size: 15px;
-  min-width: 0;
-}
-
-.header-inner {
-  min-width: 0;
-}
-
 .footer-links {
   max-width: 690px;
   gap: 14px 24px;
@@ -819,41 +809,6 @@
 }
 
 @media (max-width: 850px) {
-  .site-header {
-    height: 118px;
-  }
-  .header-inner {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 0;
-    padding-top: 11px;
-  }
-  .brand > img {
-    width: 44px;
-    height: 44px;
-  }
-  .brand-name {
-    font-size: 20px;
-  }
-  .brand-caption {
-    font-size: 9px;
-  }
-  .site-nav {
-    height: 48px;
-    justify-content: flex-start;
-    gap: 22px;
-    overflow-x: auto;
-    max-width: 100%;
-    flex: none;
-  }
-  .site-nav > a::before {
-    bottom: 8px;
-  }
-  .site-nav > a.active::after {
-    bottom: 4px;
-    width: 30px;
-    height: 6px;
-  }
   .comparison-candidates {
     grid-template-columns: 1fr;
     gap: 0;
@@ -882,8 +837,14 @@
     text-align: center;
     padding: 8px 12px !important;
   }
-  .swap-btn {
-    display: none;
+  .pair .swap-btn {
+    display: inline-grid;
+    place-items: center;
+    justify-self: center;
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    transform: rotate(90deg);
   }
   .search-scope {
     padding: 0 10px 0 12px;
@@ -918,3 +879,8 @@
     padding-left: 0;
   }
 }
+
+#stage-result, #count-version, #error { overflow-wrap: anywhere; }
+#stage-result code { user-select: all; font-size: .94em; }
+[role="tabpanel"], .filter-controls, .filter-controls input { min-width: 0; }
+[role="tab"]:focus-visible { outline: 2px solid var(--brand); outline-offset: -3px; }

@@ -1,5 +1,5 @@
 import { examples } from './examples.js';
-import { readContext } from './ui.js';
+import { readContext, showTab } from './ui.js';
 import { api } from './api.js';
 
 const $ = (selector) => document.querySelector(selector);
@@ -29,14 +29,7 @@ function setQuestion(question, focus = false) {
 }
 
 function setTab(tab) {
-  document.querySelectorAll('.answer-tab').forEach((button) => {
-    const selected = button.dataset.tab === tab;
-    button.classList.toggle('selected', selected);
-    button.setAttribute('aria-selected', String(selected));
-    button.tabIndex = selected ? 0 : -1;
-  });
-  $('#evidence-content').hidden = tab !== 'evidence';
-  $('#trace-content').hidden = tab !== 'trace';
+  showTab($(`#tab-${tab}`));
 }
 
 function appendAnswerWithCitations(container, answer, citations) {
@@ -358,7 +351,7 @@ async function askQuestion(question) {
     if (serial === state.askSerial) {
       state.asking = false;
       $('#ask-button').disabled = false;
-      $('#ask-button').replaceChildren(document.createTextNode('获取回答 '), element('span', '', '↗'));
+      $('#ask-button').textContent = '获取回答';
       $('#answer-loading').hidden = true;
       $('#answer-panel').removeAttribute('aria-busy');
     }
@@ -393,21 +386,6 @@ $('#question-input').addEventListener('keydown', (event) => {
 
 document.querySelectorAll('[data-tab]').forEach((button) => {
   button.addEventListener('click', () => setTab(button.dataset.tab));
-  button.addEventListener('keydown', (event) => {
-    if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
-      event.preventDefault();
-      const target =
-        event.key === 'Home'
-          ? 'evidence'
-          : event.key === 'End'
-            ? 'trace'
-            : button.dataset.tab === 'evidence'
-              ? 'trace'
-              : 'evidence';
-      setTab(target);
-      $(`#tab-${target}`).focus();
-    }
-  });
 });
 
 async function initialize() {

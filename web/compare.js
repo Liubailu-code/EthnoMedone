@@ -2,6 +2,8 @@ import {
   $,
   api,
   readScope,
+  showTab,
+  visitView,
   contextUrl,
   node,
   appendTableRows,
@@ -20,30 +22,26 @@ enableSourceDrawerDelegation();
 const params = new URLSearchParams(location.search);
 const requestedTab = params.get('tab');
 const defaultMode = document.body.dataset.defaultMode || 'compare';
-let activeMode = ['reverse', 'compare', 'many', 'compound'].includes(requestedTab) ? requestedTab : defaultMode;
+const availableModes = new Set(Array.from(document.querySelectorAll('[data-mode]'), (button) => button.dataset.mode));
+let activeMode = availableModes.has(requestedTab) ? requestedTab : defaultMode;
 
 const scopes = { compare: readScope(), many: readScope(), compound: readScope(), reverse: readScope() };
 const applied = {};
-function remember(mode, fields) {
+function remember(mode, fields, userAction = false) {
   applied[mode] = fields;
+  if (mode === 'reverse' && $('#direct-page')) $('#direct-page').href = contextUrl('/reverse.html', fields);
   if (mode !== activeMode) return;
-  history.replaceState(null, '', contextUrl(location.pathname, { tab: mode !== defaultMode ? mode : '', ...fields }));
+  const url = contextUrl(location.pathname, { tab: mode !== defaultMode ? mode : '', ...fields });
+  if (userAction) visitView(url);
+  else history.replaceState(null, '', url);
 }
 
 function setMode(mode, updateHistory = true) {
   activeMode = mode;
-  document.querySelectorAll('.mode-tab').forEach((btn) => {
-    const selected = btn.dataset.mode === mode;
-    btn.classList.toggle('selected', selected);
-    btn.setAttribute('aria-selected', String(selected));
-  });
-  $('#panel-compare').hidden = mode !== 'compare';
-  if ($('#panel-many')) $('#panel-many').hidden = mode !== 'many';
-  if ($('#panel-compound')) $('#panel-compound').hidden = mode !== 'compound';
-  $('#panel-reverse').hidden = mode !== 'reverse';
+  showTab($(`#mode-${mode}`));
   if ($('#error')) $('#error').hidden = true;
   if (updateHistory) {
-    remember(mode, applied[mode] || {});
+    remember(mode, applied[mode] || {}, true);
   }
 }
 
@@ -109,7 +107,10 @@ async function runCompare() {
   $('#comparison').replaceChildren();
   const request = scopes.compare.begin();
   const [first, second] = await Promise.all([resolveHerb('first', request), resolveHerb('second', request)]);
-  if (!first || !second) return;
+  if (!first || !second) {
+    remember('compare', { first: first?.id || $('#first').value, second: second?.id || $('#second').value });
+    return;
+  }
   if (first.id === second.id) {
     throw new Error('请选择两味不同的药材进行对比。');
   }
@@ -273,7 +274,7 @@ for (const [mode, fields] of Object.entries({
     $('#' + field)?.addEventListener('input', () => {
       scopes[mode].invalidate();
       $('#' + mode + '-result').replaceChildren();
-      $(mode === 'reverse' ? '#target-candidates' : '#compound-candidates')?.replaceChildren();
+      if (mode !== 'many') $(mode === 'reverse' ? '#target-candidates' : '#compound-candidates').replaceChildren();
     });
   }
 }
@@ -318,7 +319,7 @@ async function runReverse() {
     node('strong', out.total.toLocaleString('zh-CN')),
     document.createTextNode(' 条药材—成分路径')
   );
-  const profileLink = entityLink('target', target, out.read_context, '查看靶点档案 ↗');
+  const profileLink = entityLink('target', target, out.read_context, '查看靶点档案');
   summary.append(sumText, profileLink);
   $('#reverse-result').replaceChildren(summary);
 
@@ -368,14 +369,17 @@ document.querySelectorAll('[data-target-example]').forEach((btn) => {
 
 /* ===== Initialization ===== */
 initializePage(async () => {
+  setMode(activeMode, false);
   const status = await initDatabase();
   if (status.backend === 'sqlite-baseline') {
+    if ($('#direct-page')) $('#direct-page').hidden = true;
     const notice = node('p', '关联分析需要 Neo4j 图谱。当前 SQLite 子集支持药材和成分查询。', 'panel-description');
     const link = node('a', '前往本草探索', 'button secondary');
     link.href = '/herbs.html';
     $('.graph-main').replaceChildren(notice, link);
     return;
   }
+  if ($('#direct-page')) $('#direct-page').href = contextUrl('/reverse.html');
   if (status.data_mode === 'synthetic') {
     if ($('#many-herbs')) $('#many-herbs').placeholder = '合成甲药\n合成乙药';
     $('#target-source').placeholder = '例如 TEST';
@@ -402,12 +406,10 @@ initializePage(async () => {
         .catch(() => { button.hidden = true; });
     }
   }
-  setMode(activeMode, false);
-
   const firstParam = params.get('first');
   const secondParam = params.get('second');
   await initPairs(status.data_mode === 'synthetic', !firstParam && !secondParam);
-  if (firstParam || secondParam) {
+  if ((firstParam || secondParam) && (!requestedTab || activeMode === 'compare')) {
     setMode('compare', false);
     for (const field of ['first', 'second']) setHerbField(field, '', (params.get(field) || '').slice(0, 120));
     if (firstParam && secondParam) await runCompare();
@@ -431,7 +433,7 @@ initializePage(async () => {
   }
   const targetQ = params.get('q');
   const targetSource = params.get('source');
-  if (targetQ && requestedTab !== 'compound') {
+  if (targetQ && (!requestedTab || activeMode === 'reverse')) {
     setMode('reverse', false);
     $('#target-query').value = targetQ.slice(0, 300);
     if (targetSource) $('#target-source').value = targetSource.slice(0, 100);
